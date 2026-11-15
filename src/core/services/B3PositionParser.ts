@@ -14,6 +14,22 @@ export interface B3PositionItem {
 
 type PositionSheetKind = 'etf' | 'bdr' | 'option' | 'fund' | 'equity';
 
+interface PositionColumns {
+  headerRowIdx: number;
+  ticker: number;
+  quantity: number;
+  price: number;
+  value: number;
+  product: number;
+  institution: number;
+  tipo: number;
+}
+
+/** Variable income sheets of the B3 position file, normalized (no accents). */
+const TARGET_SHEETS = ['acoes', 'bdr', 'etf', 'fundo', 'opcoes', 'derivativo'];
+
+const HEADER_SEARCH_DEPTH = 5;
+
 function normalizeLabel(value: unknown): string {
   return String(value ?? '')
     .toLowerCase()
@@ -33,6 +49,11 @@ function sheetKind(sheetName: string): PositionSheetKind {
   if (name.includes('opc') || name.includes('deriv')) return 'option';
   if (name.includes('fundo')) return 'fund';
   return 'equity';
+}
+
+function isTargetSheet(sheetName: string): boolean {
+  const name = normalizeLabel(sheetName);
+  return TARGET_SHEETS.some((target) => name.includes(target));
 }
 
 /**
@@ -61,6 +82,109 @@ function classifyAsset(
   }
 }
 
+function toNumber(value: unknown): number {
+  if (typeof value === 'number') return value;
+  return parseFloat(String(value ?? '').replace(',', '.')) || 0;
+}
+
+/** Maps each header label to the column that holds it. -1 means "absent". */
+function mapColumns(headerRow: unknown[]): Omit<PositionColumns, 'headerRowIdx'> {
+  const columns = {
+    ticker: -1,
+    quantity: -1,
+    price: -1,
+    value: -1,
+    product: -1,
+    institution: -1,
+    tipo: -1,
+  };
+
+  for (let c = 0; c < headerRow.length; c++) {
+    const label = normalizeLabel(headerRow[c]);
+    if (!label) continue;
+
+    if (label.includes('codigo de negociacao')) columns.ticker = c;
+    // "Quantidade" appears next to "Quantidade Indisponível": keep the first one.
+    if (
+      label === 'quantidade' ||
+      (label.includes('quantidade') && !label.includes('indisponivel') && columns.quantity === -1)
+    ) {
+      columns.quantity = c;
+    }
+    if (label.includes('preco de fechamento')) columns.price = c;
+    if (label.includes('valor atualizado')) columns.value = c;
+    if (label.includes('produto')) columns.product = c;
+    if (label.includes('instituicao')) columns.institution = c;
+    if (label === 'tipo') columns.tipo = c;
+  }
+
+  return columns;
+}
+
+/** Locates the header row and its columns. Returns null when the sheet has no usable header. */
+function readColumns(rows: unknown[][]): PositionColumns | null {
+  for (let i = 0; i < Math.min(rows.length, HEADER_SEARCH_DEPTH); i++) {
+    const row = rows[i];
+    if (!Array.isArray(row)) continue;
+
+    const columns = mapColumns(row);
+    if (columns.ticker !== -1 && columns.quantity !== -1) {
+      return { ...columns, headerRowIdx: i };
+    }
+  }
+  return null;
+}
+
+/** Builds an item from a data row. Returns null for totals and empty/zero rows. */
+function readItem(
+  row: unknown[],
+  columns: PositionColumns,
+  kind: PositionSheetKind,
+  parser: B3Parser,
+): B3PositionItem | null {
+  const rawTicker = String(row[columns.ticker] ?? '')
+    .trim()
+    .toUpperCase();
+  if (!rawTicker || rawTicker === 'TOTAL' || rawTicker === 'SUBTOTAL' || rawTicker === '-') {
+    return null;
+  }
+
+  const quantity = toNumber(row[columns.quantity]);
+  if (quantity <= 0) return null;
+
+  const ticker = parser.normalizeTicker(rawTicker);
+  const tipo = columns.tipo !== -1 ? String(row[columns.tipo] ?? '') : '';
+
+  return {
+    ticker,
+    productName:
+      columns.product !== -1 ? String(row[columns.product] || rawTicker).trim() : rawTicker,
+    assetType: classifyAsset(kind, tipo, () => parser.detectAssetType(ticker)),
+    quantity,
+    closePrice: columns.price !== -1 ? toNumber(row[columns.price]) : 0,
+    updatedValue: columns.value !== -1 ? toNumber(row[columns.value]) : 0,
+    institutions: [],
+  };
+}
+
+/** Accumulates items of the same ticker held in more than one institution. */
+function mergeItem(items: Map<string, B3PositionItem>, item: B3PositionItem, institution: string) {
+  const existing = items.get(item.ticker);
+  if (!existing) {
+    items.set(item.ticker, {
+      ...item,
+      institutions: institution ? [institution] : [],
+    });
+    return;
+  }
+
+  existing.quantity += item.quantity;
+  existing.updatedValue += item.updatedValue;
+  if (institution && !existing.institutions.includes(institution)) {
+    existing.institutions.push(institution);
+  }
+}
+
 export class B3PositionParser {
   private b3Parser = new B3Parser();
 
@@ -73,131 +197,32 @@ export class B3PositionParser {
       throw new Error('Planilha de posição não contém abas.');
     }
 
-    const itemsMap = new Map<string, B3PositionItem>();
-
-    // Variable income sheets to examine in B3 position file
-    const targetSheets = [
-      'Acoes',
-      'Ações',
-      'BDR',
-      'ETF',
-      'Fundo de Investimento',
-      'Opções',
-      'Derivativos',
-    ];
+    const items = new Map<string, B3PositionItem>();
 
     for (const sheetName of workbook.SheetNames) {
-      const isTarget = targetSheets.some((ts) =>
-        sheetName.toLowerCase().includes(
-          ts
-            .toLowerCase()
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, ''),
-        ),
-      );
-      if (!isTarget) continue;
+      if (!isTargetSheet(sheetName)) continue;
 
-      const worksheet = workbook.Sheets[sheetName];
-      const rawRows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1, defval: '' });
-      if (rawRows.length < 2) continue;
-
-      // Find header row
-      let headerRowIdx = -1;
-      let colTicker = -1;
-      let colQty = -1;
-      let colPrice = -1;
-      let colValue = -1;
-      let colProd = -1;
-      let colInst = -1;
-      let colTipo = -1;
-
-      for (let i = 0; i < Math.min(rawRows.length, 5); i++) {
-        const row = rawRows[i];
-        if (!Array.isArray(row)) continue;
-
-        for (let c = 0; c < row.length; c++) {
-          const val = String(row[c]).toLowerCase().trim();
-          if (val.includes('código de negociação') || val.includes('codigo de negociacao'))
-            colTicker = c;
-          if (
-            val === 'quantidade' ||
-            (val.includes('quantidade') && !val.includes('indisponível') && colQty === -1)
-          )
-            colQty = c;
-          if (val.includes('preço de fechamento') || val.includes('preco de fechamento'))
-            colPrice = c;
-          if (val.includes('valor atualizado')) colValue = c;
-          if (val.includes('produto')) colProd = c;
-          if (val.includes('instituição') || val.includes('instituicao')) colInst = c;
-          if (val === 'tipo') colTipo = c;
-        }
-
-        if (colTicker !== -1 && colQty !== -1) {
-          headerRowIdx = i;
-          break;
-        }
-      }
-
-      if (headerRowIdx === -1) continue;
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheetName], {
+        header: 1,
+        defval: '',
+      });
+      const columns = readColumns(rows);
+      if (!columns) continue;
 
       const kind = sheetKind(sheetName);
+      for (let r = columns.headerRowIdx + 1; r < rows.length; r++) {
+        const row = rows[r];
+        if (!Array.isArray(row) || row.length === 0) continue;
 
-      for (let r = headerRowIdx + 1; r < rawRows.length; r++) {
-        const row = rawRows[r];
-        if (!row || row.length === 0) continue;
+        const item = readItem(row, columns, kind, this.b3Parser);
+        if (!item) continue;
 
-        const rawTicker = String(row[colTicker] || '')
-          .trim()
-          .toUpperCase();
-        if (!rawTicker || rawTicker === 'TOTAL' || rawTicker === 'SUBTOTAL' || rawTicker === '-') {
-          continue;
-        }
-
-        const rawQty = row[colQty];
-        const qty =
-          typeof rawQty === 'number' ? rawQty : parseFloat(String(rawQty).replace(',', '.'));
-        if (isNaN(qty) || qty <= 0) continue;
-
-        const rawPrice = colPrice !== -1 ? row[colPrice] : 0;
-        const closePrice =
-          typeof rawPrice === 'number'
-            ? rawPrice
-            : parseFloat(String(rawPrice).replace(',', '.')) || 0;
-
-        const rawVal = colValue !== -1 ? row[colValue] : 0;
-        const updatedValue =
-          typeof rawVal === 'number' ? rawVal : parseFloat(String(rawVal).replace(',', '.')) || 0;
-
-        const productName = colProd !== -1 ? String(row[colProd] || rawTicker).trim() : rawTicker;
-        const institution = colInst !== -1 ? String(row[colInst] || '').trim() : '';
-
-        const cleanTicker = this.b3Parser.normalizeTicker(rawTicker);
-        const tipo = colTipo !== -1 ? String(row[colTipo] ?? '') : '';
-        const assetType = classifyAsset(kind, tipo, () =>
-          this.b3Parser.detectAssetType(cleanTicker),
-        );
-
-        const existing = itemsMap.get(cleanTicker);
-        if (existing) {
-          existing.quantity += qty;
-          existing.updatedValue += updatedValue;
-          if (institution && !existing.institutions.includes(institution)) {
-            existing.institutions.push(institution);
-          }
-        } else {
-          itemsMap.set(cleanTicker, {
-            ticker: cleanTicker,
-            productName,
-            assetType,
-            quantity: qty,
-            closePrice,
-            updatedValue,
-            institutions: institution ? [institution] : [],
-          });
-        }
+        const institution =
+          columns.institution !== -1 ? String(row[columns.institution] ?? '').trim() : '';
+        mergeItem(items, item, institution);
       }
     }
 
-    return Array.from(itemsMap.values()).sort((a, b) => a.ticker.localeCompare(b.ticker));
+    return Array.from(items.values()).sort((a, b) => a.ticker.localeCompare(b.ticker));
   }
 }

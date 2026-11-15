@@ -1,5 +1,5 @@
 import { Operation } from '../entities/Operation.ts';
-import { Darf, LossCarryOver } from '../entities/Darf.ts';
+import { Darf, LossCarryOver, EMPTY_LOSS_CARRY_OVER } from '../entities/Darf.ts';
 import { AssetType } from '../entities/Asset.ts';
 import { B3Parser } from './B3Parser.ts';
 
@@ -9,7 +9,25 @@ const DARF_MINIMUM = 10;
 /** Monthly stock/unit sales up to this amount are exempt from tax. */
 const STOCK_EXEMPTION_LIMIT = 20000;
 
+/** Rates per operation class: swing trade 15%, day trade and FIIs 20%. */
+const SWING_RATE = 0.15;
+const DAY_TRADE_RATE = 0.2;
+const FII_RATE = 0.2;
+
 const round2 = (value: number): number => Math.round(value * 100) / 100;
+
+type SwingKey = 'stock' | 'unit' | 'bdr' | 'etf' | 'fiInfra' | 'fii' | 'option';
+
+/** Which monthly counter an asset type feeds. FI-Infra is tracked but exempt. */
+const SWING_KEY: Record<AssetType, SwingKey> = {
+  stock: 'stock',
+  unit: 'unit',
+  bdr: 'bdr',
+  etf: 'etf',
+  'fi-infra': 'fiInfra',
+  fii: 'fii',
+  option: 'option',
+};
 
 interface MonthlyTaxBucket {
   monthKey: string; // YYYY-MM
@@ -41,8 +59,47 @@ interface MonthlyTaxBucket {
   warnings: string[];
 }
 
+interface Position {
+  quantity: number;
+  averagePrice: number;
+  totalCost: number;
+}
+
 interface LossPool {
   value: number;
+}
+
+type TaxPools = Record<keyof LossCarryOver, LossPool>;
+
+/** Day trade quantities already matched against a sell operation. */
+interface DayTradeResult {
+  consumedSellQty: Map<string, number>;
+  monthlyProfit: Map<string, number>;
+}
+
+/** Taxes computed for a single competence, before the DARF minimum is applied. */
+interface BucketTaxes {
+  isStockExempt: boolean;
+  dayTradeTaxable: number;
+  dayTradeTax: number;
+  stockTaxable: number;
+  stockTax: number;
+  unitTaxable: number;
+  unitTax: number;
+  bdrTaxable: number;
+  bdrTax: number;
+  etfTaxable: number;
+  etfTax: number;
+  fiiTaxable: number;
+  fiiTax: number;
+  optionTaxable: number;
+  optionTax: number;
+}
+
+interface DarfMinimumResult {
+  taxDue: number;
+  taxAccumulated: number;
+  pendingTax: number;
 }
 
 /**
@@ -60,6 +117,35 @@ function taxableAfterLosses(profit: number, pool: LossPool): number {
   const offset = Math.min(pool.value, profit);
   pool.value -= offset;
   return profit - offset;
+}
+
+function createPools(): TaxPools {
+  return {
+    stock: { value: 0 },
+    dayTrade: { value: 0 },
+    fii: { value: 0 },
+    bdr: { value: 0 },
+    unit: { value: 0 },
+    option: { value: 0 },
+    etf: { value: 0 },
+  };
+}
+
+function snapshotPools(pools: TaxPools): LossCarryOver {
+  const losses = { ...EMPTY_LOSS_CARRY_OVER };
+  for (const key of Object.keys(pools) as Array<keyof LossCarryOver>) {
+    losses[key] = round2(pools[key].value);
+  }
+  return losses;
+}
+
+/** A DARF below the minimum is not issued: the amount rolls into the next month. */
+function applyDarfMinimum(monthTax: number, pendingTax: number): DarfMinimumResult {
+  const accumulated = round2(pendingTax + monthTax);
+  if (accumulated >= DARF_MINIMUM) {
+    return { taxDue: accumulated, taxAccumulated: 0, pendingTax: 0 };
+  }
+  return { taxDue: 0, taxAccumulated: accumulated, pendingTax: accumulated };
 }
 
 function createBucket(monthKey: string, date: Date, dayTradeProfit: number): MonthlyTaxBucket {
@@ -87,6 +173,22 @@ function createBucket(monthKey: string, date: Date, dayTradeProfit: number): Mon
   };
 }
 
+/** Newest competence first. */
+function byMostRecentMonth(a: Darf, b: Darf): number {
+  const [monthA, yearA] = a.monthYear.split('/').map(Number);
+  const [monthB, yearB] = b.monthYear.split('/').map(Number);
+  return yearB !== yearA ? yearB - yearA : monthB - monthA;
+}
+
+function monthKeyOf(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function dayKeyOf(op: Operation): string {
+  const day = String(op.date.getDate()).padStart(2, '0');
+  return `${monthKeyOf(op.date)}-${day}_${op.asset.toUpperCase()}`;
+}
+
 export class DarfCalculator {
   private parser = new B3Parser();
 
@@ -103,311 +205,266 @@ export class DarfCalculator {
     const resolveType = (ticker: string): AssetType =>
       assetTypes?.get(ticker) ?? this.parser.detectAssetType(ticker);
 
-    // 1. Group taxable operations by Day and Ticker to identify Day Trades.
-    // Technical custody adjustments are not trades and never form a day trade.
+    const dayTrades = this.collectDayTrades(operations);
+    const buckets = this.accumulateBuckets(operations, resolveType, dayTrades);
+
+    const pools = createPools();
+    const darfs: Darf[] = [];
+    let pendingTax = 0;
+
+    for (const bucket of buckets) {
+      const taxes = this.computeTaxes(bucket, pools);
+      const monthTax = round2(
+        taxes.dayTradeTax +
+          taxes.stockTax +
+          taxes.unitTax +
+          taxes.bdrTax +
+          taxes.etfTax +
+          taxes.fiiTax +
+          taxes.optionTax,
+      );
+      const minimum = applyDarfMinimum(monthTax, pendingTax);
+      pendingTax = minimum.pendingTax;
+
+      darfs.push(this.createDarf(bucket, taxes, minimum.taxDue, minimum.taxAccumulated, pools));
+    }
+
+    return darfs.sort(byMostRecentMonth);
+  }
+
+  /**
+   * Groups operations by day and ticker to find day trades (buy and sell of the
+   * same asset on the same day). Technical custody adjustments are not trades
+   * and never form a day trade.
+   */
+  private collectDayTrades(operations: Operation[]): DayTradeResult {
     const dailyOps = new Map<string, { buys: Operation[]; sells: Operation[] }>();
 
     for (const op of operations) {
       if (!op.isTaxableEvent) continue;
 
-      const year = op.date.getFullYear();
-      const month = String(op.date.getMonth() + 1).padStart(2, '0');
-      const day = String(op.date.getDate()).padStart(2, '0');
-      const dayKey = `${year}-${month}-${day}_${op.asset.toUpperCase()}`;
-
-      let dayGroup = dailyOps.get(dayKey);
-      if (!dayGroup) {
-        dayGroup = { buys: [], sells: [] };
-        dailyOps.set(dayKey, dayGroup);
-      }
-      if (op.type === 'buy') {
-        dayGroup.buys.push(op);
-      } else {
-        dayGroup.sells.push(op);
-      }
+      const key = dayKeyOf(op);
+      const group = dailyOps.get(key) ?? { buys: [], sells: [] };
+      (op.type === 'buy' ? group.buys : group.sells).push(op);
+      dailyOps.set(key, group);
     }
 
-    // Map to keep track of day trade quantities already consumed per sell op ID
-    const dayTradeConsumedSellQty = new Map<string, number>();
-    const monthlyDayTradeProfit = new Map<string, number>();
+    const result: DayTradeResult = {
+      consumedSellQty: new Map(),
+      monthlyProfit: new Map(),
+    };
 
     for (const [dayKey, group] of dailyOps.entries()) {
       const totalBuyQty = group.buys.reduce((sum, b) => sum + b.quantity, 0);
       const totalSellQty = group.sells.reduce((sum, s) => sum + s.quantity, 0);
       const matchedQty = Math.min(totalBuyQty, totalSellQty);
+      if (matchedQty <= 0) continue;
 
-      if (matchedQty > 0) {
-        // We have Day Trade on this day!
-        const avgBuyPrice =
-          group.buys.reduce((sum, b) => sum + b.quantity * b.unitPrice + b.fees, 0) / totalBuyQty;
-        const avgSellPrice =
-          group.sells.reduce((sum, s) => sum + s.quantity * s.unitPrice - s.fees, 0) / totalSellQty;
-        const dtProfit = matchedQty * (avgSellPrice - avgBuyPrice);
+      const avgBuyPrice =
+        group.buys.reduce((sum, b) => sum + b.quantity * b.unitPrice + b.fees, 0) / totalBuyQty;
+      const avgSellPrice =
+        group.sells.reduce((sum, s) => sum + s.quantity * s.unitPrice - s.fees, 0) / totalSellQty;
+      const profit = matchedQty * (avgSellPrice - avgBuyPrice);
 
-        const monthKey = dayKey.substring(0, 7); // YYYY-MM
-        monthlyDayTradeProfit.set(monthKey, (monthlyDayTradeProfit.get(monthKey) || 0) + dtProfit);
+      const monthKey = dayKey.substring(0, 7);
+      result.monthlyProfit.set(monthKey, (result.monthlyProfit.get(monthKey) || 0) + profit);
 
-        // Consume quantities from sells proportionally
-        let remainingToConsume = matchedQty;
-        for (const sell of group.sells) {
-          const consume = Math.min(sell.quantity, remainingToConsume);
-          dayTradeConsumedSellQty.set(
-            sell.id,
-            (dayTradeConsumedSellQty.get(sell.id) || 0) + consume,
-          );
-          remainingToConsume -= consume;
-          if (remainingToConsume <= 0) break;
-        }
+      // Consume the matched quantity from the sell operations, in order.
+      let remaining = matchedQty;
+      for (const sell of group.sells) {
+        const consume = Math.min(sell.quantity, remaining);
+        result.consumedSellQty.set(sell.id, (result.consumedSellQty.get(sell.id) || 0) + consume);
+        remaining -= consume;
+        if (remaining <= 0) break;
       }
     }
 
-    // 2. Sort all operations chronologically for Swing Trade Average Price calculation
+    return result;
+  }
+
+  /**
+   * Walks the operations chronologically, keeping the average price per ticker
+   * and accumulating sales and profit of the swing trade into monthly buckets.
+   * Returns the buckets in chronological order.
+   */
+  private accumulateBuckets(
+    operations: Operation[],
+    resolveType: (ticker: string) => AssetType,
+    dayTrades: DayTradeResult,
+  ): MonthlyTaxBucket[] {
     const sorted = [...operations].sort((a, b) => {
       const diff = a.date.getTime() - b.date.getTime();
       if (diff !== 0) return diff;
       return a.type === 'buy' ? -1 : 1;
     });
 
-    const positions = new Map<
-      string,
-      { quantity: number; averagePrice: number; totalCost: number }
-    >();
-    const monthlyBuckets = new Map<string, MonthlyTaxBucket>();
+    const positions = new Map<string, Position>();
+    const buckets = new Map<string, MonthlyTaxBucket>();
 
     const getBucket = (date: Date): MonthlyTaxBucket => {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, '0');
-      const monthKey = `${year}-${month}`;
-      let bucket = monthlyBuckets.get(monthKey);
+      const monthKey = monthKeyOf(date);
+      let bucket = buckets.get(monthKey);
       if (!bucket) {
         bucket = createBucket(
           monthKey,
-          new Date(year, date.getMonth(), 1),
-          monthlyDayTradeProfit.get(monthKey) || 0,
+          new Date(date.getFullYear(), date.getMonth(), 1),
+          dayTrades.monthlyProfit.get(monthKey) || 0,
         );
-        monthlyBuckets.set(monthKey, bucket);
+        buckets.set(monthKey, bucket);
       }
       return bucket;
     };
 
-    // Ensure months with only day trades are registered in monthlyBuckets
-    for (const [monthKey, dtProfit] of monthlyDayTradeProfit.entries()) {
-      if (!monthlyBuckets.has(monthKey)) {
-        const [year, month] = monthKey.split('-').map(Number);
-        monthlyBuckets.set(
-          monthKey,
-          createBucket(monthKey, new Date(year, month - 1, 1), dtProfit),
-        );
-      }
+    // Months that only have day trades still need a competence in the report.
+    for (const [monthKey, profit] of dayTrades.monthlyProfit.entries()) {
+      if (buckets.has(monthKey)) continue;
+      const [year, month] = monthKey.split('-').map(Number);
+      buckets.set(monthKey, createBucket(monthKey, new Date(year, month - 1, 1), profit));
     }
 
     for (const op of sorted) {
       const ticker = op.asset.toUpperCase().trim();
-      const assetType = resolveType(ticker);
-      const current = positions.get(ticker) ?? { quantity: 0, averagePrice: 0, totalCost: 0 };
+      const position = positions.get(ticker) ?? { quantity: 0, averagePrice: 0, totalCost: 0 };
 
       if (op.type === 'buy') {
-        const opCost = op.quantity * op.unitPrice + op.fees;
-        const newQty = current.quantity + op.quantity;
-        const newCost = current.totalCost + opCost;
-        const newAvg = newQty > 0 ? newCost / newQty : 0;
-
-        positions.set(ticker, {
-          quantity: newQty,
-          averagePrice: newAvg,
-          totalCost: newCost,
-        });
+        positions.set(ticker, this.applyBuy(position, op));
         continue;
       }
 
-      const oversold = op.quantity > current.quantity;
-      // Technical adjustments with no warning leave no trace in the tax report.
-      const bucket = op.isTaxableEvent || oversold ? getBucket(op.date) : null;
-
-      if (bucket && oversold) {
-        bucket.warnings.push(
-          `Venda de ${op.quantity} ${ticker} em ${op.date.toLocaleDateString('pt-BR')} com custódia registrada de ${current.quantity}. O imposto do mês está incompleto: importe o histórico de compras anterior.`,
-        );
-      }
-
-      // Technical adjustments still consume custody, but are not taxable events.
-      if (bucket && op.isTaxableEvent) {
-        const dayTradeQty = dayTradeConsumedSellQty.get(op.id) || 0;
-        const swingQty = Math.max(0, op.quantity - dayTradeQty);
-
-        if (swingQty > 0) {
-          const swingSaleTotal = swingQty * op.unitPrice - (op.fees * swingQty) / op.quantity;
-          const costBasis = swingQty * current.averagePrice;
-          const swingProfit = swingSaleTotal - costBasis;
-          const swingSales = swingQty * op.unitPrice;
-
-          switch (assetType) {
-            case 'unit':
-              bucket.unitSales += swingSales;
-              bucket.unitProfit += swingProfit;
-              break;
-            case 'bdr':
-              bucket.bdrSales += swingSales;
-              bucket.bdrProfit += swingProfit;
-              break;
-            case 'etf':
-              bucket.etfSales += swingSales;
-              bucket.etfProfit += swingProfit;
-              break;
-            case 'fi-infra':
-              bucket.fiInfraSales += swingSales;
-              bucket.fiInfraProfit += swingProfit;
-              break;
-            case 'fii':
-              bucket.fiiSales += swingSales;
-              bucket.fiiProfit += swingProfit;
-              break;
-            case 'option':
-              bucket.optionSales += swingSales;
-              bucket.optionProfit += swingProfit;
-              break;
-            case 'stock':
-              bucket.stockSales += swingSales;
-              bucket.stockProfit += swingProfit;
-              break;
-          }
-        }
-      }
-
-      // Deduct full quantity from holding
-      const remainingQty = Math.max(0, current.quantity - op.quantity);
-      const remainingCost = remainingQty > 0 ? remainingQty * current.averagePrice : 0;
-      const avgPrice = remainingQty > 0 ? current.averagePrice : 0;
-
-      positions.set(ticker, {
-        quantity: remainingQty,
-        averagePrice: avgPrice,
-        totalCost: remainingCost,
-      });
+      this.applySell(getBucket, positions, op, position, resolveType(ticker), dayTrades);
     }
 
-    // 3. Process months chronologically to calculate taxes and accumulate loss carryovers
-    const sortedBuckets = Array.from(monthlyBuckets.values()).sort(
-      (a, b) => a.date.getTime() - b.date.getTime(),
-    );
+    return Array.from(buckets.values()).sort((a, b) => a.date.getTime() - b.date.getTime());
+  }
 
-    const losses: LossCarryOver = {
-      stock: 0,
-      dayTrade: 0,
-      fii: 0,
-      bdr: 0,
-      unit: 0,
-      option: 0,
-      etf: 0,
+  private applyBuy(position: Position, op: Operation): Position {
+    const quantity = position.quantity + op.quantity;
+    const totalCost = position.totalCost + op.quantity * op.unitPrice + op.fees;
+    return {
+      quantity,
+      totalCost,
+      averagePrice: quantity > 0 ? totalCost / quantity : 0,
     };
-    const pools = {
-      stock: { value: 0 },
-      dayTrade: { value: 0 },
-      fii: { value: 0 },
-      bdr: { value: 0 },
-      unit: { value: 0 },
-      option: { value: 0 },
-      etf: { value: 0 },
-    } satisfies Record<keyof LossCarryOver, LossPool>;
+  }
 
-    const darfs: Darf[] = [];
-    let pendingTax = 0;
+  private applySell(
+    getBucket: (date: Date) => MonthlyTaxBucket,
+    positions: Map<string, Position>,
+    op: Operation,
+    position: Position,
+    assetType: AssetType,
+    dayTrades: DayTradeResult,
+  ): void {
+    const ticker = op.asset.toUpperCase().trim();
+    const oversold = op.quantity > position.quantity;
+    // Technical adjustments with no warning leave no trace in the tax report.
+    const bucket = op.isTaxableEvent || oversold ? getBucket(op.date) : null;
 
-    for (const bucket of sortedBuckets) {
-      // --- Day Trade (20% alíquota fixa) ---
-      const dayTradeTaxable = taxableAfterLosses(bucket.dayTradeProfit, pools.dayTrade);
-      const dayTradeTax = dayTradeTaxable * 0.2;
-
-      // --- Ações e Units Swing Trade (15%, isenção quando a soma das vendas <= R$ 20.000) ---
-      // A isenção dos R$ 20 mil considera apenas ações e units no mercado à vista.
-      const isStockExempt = bucket.stockSales + bucket.unitSales <= STOCK_EXEMPTION_LIMIT;
-
-      const stockTaxable = isStockExempt
-        ? this.absorbLossOnly(bucket.stockProfit, pools.stock)
-        : taxableAfterLosses(bucket.stockProfit, pools.stock);
-      const stockTax = stockTaxable * 0.15;
-
-      const unitTaxable = isStockExempt
-        ? this.absorbLossOnly(bucket.unitProfit, pools.unit)
-        : taxableAfterLosses(bucket.unitProfit, pools.unit);
-      const unitTax = unitTaxable * 0.15;
-
-      // --- BDRs (15% alíquota fixa, sem isenção de 20k) ---
-      const bdrTaxable = taxableAfterLosses(bucket.bdrProfit, pools.bdr);
-      const bdrTax = bdrTaxable * 0.15;
-
-      // --- ETFs (15% alíquota fixa, sem isenção de 20k) ---
-      const etfTaxable = taxableAfterLosses(bucket.etfProfit, pools.etf);
-      const etfTax = etfTaxable * 0.15;
-
-      // --- FIIs (20% alíquota fixa, sem isenção) ---
-      const fiiTaxable = taxableAfterLosses(bucket.fiiProfit, pools.fii);
-      const fiiTax = fiiTaxable * 0.2;
-
-      // --- Opções Swing Trade (15% alíquota fixa, sem isenção de 20k) ---
-      const optionTaxable = taxableAfterLosses(bucket.optionProfit, pools.option);
-      const optionTax = optionTaxable * 0.15;
-
-      // --- DARF mínimo: abaixo de R$ 10,00 acumula para as competências seguintes ---
-      const monthTax = round2(
-        dayTradeTax + stockTax + unitTax + bdrTax + etfTax + fiiTax + optionTax,
-      );
-      pendingTax = round2(pendingTax + monthTax);
-      const taxDue = pendingTax >= DARF_MINIMUM ? pendingTax : 0;
-      const taxAccumulated = taxDue > 0 ? 0 : pendingTax;
-      if (taxDue > 0) {
-        pendingTax = 0;
-      }
-
-      losses.stock = round2(pools.stock.value);
-      losses.dayTrade = round2(pools.dayTrade.value);
-      losses.fii = round2(pools.fii.value);
-      losses.bdr = round2(pools.bdr.value);
-      losses.unit = round2(pools.unit.value);
-      losses.option = round2(pools.option.value);
-      losses.etf = round2(pools.etf.value);
-
-      darfs.push(
-        new Darf(
-          bucket.monthYear,
-          taxDue,
-          false,
-          round2(bucket.stockSales),
-          isStockExempt,
-          round2(bucket.stockProfit),
-          round2(stockTaxable),
-          round2(stockTax),
-          round2(bucket.dayTradeProfit),
-          round2(dayTradeTax),
-          round2(bucket.fiiSales),
-          round2(bucket.fiiProfit),
-          round2(fiiTax),
-          round2(bucket.bdrSales),
-          round2(bucket.bdrProfit),
-          round2(bdrTax),
-          round2(bucket.unitSales),
-          round2(bucket.unitProfit),
-          round2(unitTax),
-          round2(bucket.optionSales),
-          round2(bucket.optionProfit),
-          round2(optionTax),
-          round2(bucket.etfSales),
-          round2(bucket.etfProfit),
-          round2(etfTax),
-          round2(bucket.fiInfraSales),
-          round2(bucket.fiInfraProfit),
-          { ...losses },
-          this.calculateDueDate(bucket.date),
-          round2(taxAccumulated),
-          bucket.warnings,
-        ),
+    if (bucket && oversold) {
+      bucket.warnings.push(
+        `Venda de ${op.quantity} ${ticker} em ${op.date.toLocaleDateString('pt-BR')} com custódia registrada de ${position.quantity}. O imposto do mês está incompleto: importe o histórico de compras anterior.`,
       );
     }
 
-    return darfs.sort((a, b) => {
-      const [mA, yA] = a.monthYear.split('/').map(Number);
-      const [mB, yB] = b.monthYear.split('/').map(Number);
-      return yB !== yA ? yB - yA : mB - mA;
+    // Technical adjustments still consume custody, but are not taxable events.
+    if (bucket && op.isTaxableEvent) {
+      const dayTradeQty = dayTrades.consumedSellQty.get(op.id) || 0;
+      const swingQty = Math.max(0, op.quantity - dayTradeQty);
+
+      if (swingQty > 0) {
+        const sales = swingQty * op.unitPrice;
+        const netSaleTotal = sales - (op.fees * swingQty) / op.quantity;
+        const profit = netSaleTotal - swingQty * position.averagePrice;
+        const key = SWING_KEY[assetType];
+        bucket[`${key}Sales`] += sales;
+        bucket[`${key}Profit`] += profit;
+      }
+    }
+
+    const quantity = Math.max(0, position.quantity - op.quantity);
+    positions.set(ticker, {
+      quantity,
+      averagePrice: quantity > 0 ? position.averagePrice : 0,
+      totalCost: quantity > 0 ? quantity * position.averagePrice : 0,
+    });
+  }
+
+  private computeTaxes(bucket: MonthlyTaxBucket, pools: TaxPools): BucketTaxes {
+    // A isenção dos R$ 20 mil considera apenas ações e units no mercado à vista.
+    const isStockExempt = bucket.stockSales + bucket.unitSales <= STOCK_EXEMPTION_LIMIT;
+
+    const dayTradeTaxable = taxableAfterLosses(bucket.dayTradeProfit, pools.dayTrade);
+
+    // In an exempt month the gain is not taxed, but a loss still enters the pool.
+    const stockTaxable = isStockExempt
+      ? this.absorbLossOnly(bucket.stockProfit, pools.stock)
+      : taxableAfterLosses(bucket.stockProfit, pools.stock);
+    const unitTaxable = isStockExempt
+      ? this.absorbLossOnly(bucket.unitProfit, pools.unit)
+      : taxableAfterLosses(bucket.unitProfit, pools.unit);
+
+    const bdrTaxable = taxableAfterLosses(bucket.bdrProfit, pools.bdr);
+    const etfTaxable = taxableAfterLosses(bucket.etfProfit, pools.etf);
+    const fiiTaxable = taxableAfterLosses(bucket.fiiProfit, pools.fii);
+    const optionTaxable = taxableAfterLosses(bucket.optionProfit, pools.option);
+
+    return {
+      isStockExempt,
+      dayTradeTaxable,
+      dayTradeTax: dayTradeTaxable * DAY_TRADE_RATE,
+      stockTaxable,
+      stockTax: stockTaxable * SWING_RATE,
+      unitTaxable,
+      unitTax: unitTaxable * SWING_RATE,
+      bdrTaxable,
+      bdrTax: bdrTaxable * SWING_RATE,
+      etfTaxable,
+      etfTax: etfTaxable * SWING_RATE,
+      fiiTaxable,
+      fiiTax: fiiTaxable * FII_RATE,
+      optionTaxable,
+      optionTax: optionTaxable * SWING_RATE,
+    };
+  }
+
+  private createDarf(
+    bucket: MonthlyTaxBucket,
+    taxes: BucketTaxes,
+    taxDue: number,
+    taxAccumulated: number,
+    pools: TaxPools,
+  ): Darf {
+    return new Darf({
+      monthYear: bucket.monthYear,
+      taxDue,
+      isStockExempt: taxes.isStockExempt,
+      stockSales: round2(bucket.stockSales),
+      stockProfit: round2(bucket.stockProfit),
+      stockTaxableProfit: round2(taxes.stockTaxable),
+      stockTax: round2(taxes.stockTax),
+      dayTradeProfit: round2(bucket.dayTradeProfit),
+      dayTradeTax: round2(taxes.dayTradeTax),
+      fiiSales: round2(bucket.fiiSales),
+      fiiProfit: round2(bucket.fiiProfit),
+      fiiTax: round2(taxes.fiiTax),
+      bdrSales: round2(bucket.bdrSales),
+      bdrProfit: round2(bucket.bdrProfit),
+      bdrTax: round2(taxes.bdrTax),
+      unitSales: round2(bucket.unitSales),
+      unitProfit: round2(bucket.unitProfit),
+      unitTax: round2(taxes.unitTax),
+      optionSales: round2(bucket.optionSales),
+      optionProfit: round2(bucket.optionProfit),
+      optionTax: round2(taxes.optionTax),
+      etfSales: round2(bucket.etfSales),
+      etfProfit: round2(bucket.etfProfit),
+      etfTax: round2(taxes.etfTax),
+      fiInfraSales: round2(bucket.fiInfraSales),
+      fiInfraProfit: round2(bucket.fiInfraProfit),
+      lossesCarriedOver: snapshotPools(pools),
+      dueDate: this.calculateDueDate(bucket.date),
+      taxAccumulated,
+      warnings: bucket.warnings,
     });
   }
 
