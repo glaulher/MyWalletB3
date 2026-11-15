@@ -47,6 +47,9 @@ src-tauri/target/
 .env.*
 !.env.example
 
+# Quality-gate tool snapshots (crapper / dryer / mutator)
+.metrics/
+
 # Vite cache
 .vite/
 vite.config.js.timestamp-*
