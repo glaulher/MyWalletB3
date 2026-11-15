@@ -1,21 +1,18 @@
+/**
+ * Losses can only be offset inside the same pool. Swing covers stocks, units,
+ * BDRs, ETFs and options (IN RFB 1585, art. 64); FII losses only offset FII
+ * gains (art. 37, § 2º); day trade only offsets day trade.
+ */
 export interface LossCarryOver {
-  stock: number;
+  swing: number;
   dayTrade: number;
   fii: number;
-  bdr: number;
-  unit: number;
-  option: number;
-  etf: number;
 }
 
 export const EMPTY_LOSS_CARRY_OVER: LossCarryOver = {
-  stock: 0,
+  swing: 0,
   dayTrade: 0,
   fii: 0,
-  bdr: 0,
-  unit: 0,
-  option: 0,
-  etf: 0,
 };
 
 export interface DarfProps {
@@ -25,8 +22,10 @@ export interface DarfProps {
   stockSales?: number;
   isStockExempt?: boolean;
   stockProfit?: number;
-  stockTaxableProfit?: number;
-  stockTax?: number;
+  /** Swing profit actually taxed, after the exemption and the loss carry-over. */
+  swingTaxableProfit?: number;
+  /** 15% over the whole swing pool: stocks, units, BDRs, ETFs and options. */
+  swingTax?: number;
   dayTradeProfit?: number;
   dayTradeTax?: number;
   fiiSales?: number;
@@ -34,16 +33,12 @@ export interface DarfProps {
   fiiTax?: number;
   bdrSales?: number;
   bdrProfit?: number;
-  bdrTax?: number;
   unitSales?: number;
   unitProfit?: number;
-  unitTax?: number;
   optionSales?: number;
   optionProfit?: number;
-  optionTax?: number;
   etfSales?: number;
   etfProfit?: number;
-  etfTax?: number;
   fiInfraSales?: number;
   fiInfraProfit?: number;
   lossesCarriedOver?: LossCarryOver;
@@ -61,8 +56,8 @@ export class Darf {
   readonly stockSales: number;
   readonly isStockExempt: boolean;
   readonly stockProfit: number;
-  readonly stockTaxableProfit: number;
-  readonly stockTax: number;
+  readonly swingTaxableProfit: number;
+  readonly swingTax: number;
   readonly dayTradeProfit: number;
   readonly dayTradeTax: number;
   readonly fiiSales: number;
@@ -70,16 +65,12 @@ export class Darf {
   readonly fiiTax: number;
   readonly bdrSales: number;
   readonly bdrProfit: number;
-  readonly bdrTax: number;
   readonly unitSales: number;
   readonly unitProfit: number;
-  readonly unitTax: number;
   readonly optionSales: number;
   readonly optionProfit: number;
-  readonly optionTax: number;
   readonly etfSales: number;
   readonly etfProfit: number;
-  readonly etfTax: number;
   readonly fiInfraSales: number;
   readonly fiInfraProfit: number;
   readonly lossesCarriedOver: LossCarryOver;
@@ -94,8 +85,8 @@ export class Darf {
     this.stockSales = props.stockSales ?? 0;
     this.isStockExempt = props.isStockExempt ?? true;
     this.stockProfit = props.stockProfit ?? 0;
-    this.stockTaxableProfit = props.stockTaxableProfit ?? 0;
-    this.stockTax = props.stockTax ?? 0;
+    this.swingTaxableProfit = props.swingTaxableProfit ?? 0;
+    this.swingTax = props.swingTax ?? 0;
     this.dayTradeProfit = props.dayTradeProfit ?? 0;
     this.dayTradeTax = props.dayTradeTax ?? 0;
     this.fiiSales = props.fiiSales ?? 0;
@@ -103,16 +94,12 @@ export class Darf {
     this.fiiTax = props.fiiTax ?? 0;
     this.bdrSales = props.bdrSales ?? 0;
     this.bdrProfit = props.bdrProfit ?? 0;
-    this.bdrTax = props.bdrTax ?? 0;
     this.unitSales = props.unitSales ?? 0;
     this.unitProfit = props.unitProfit ?? 0;
-    this.unitTax = props.unitTax ?? 0;
     this.optionSales = props.optionSales ?? 0;
     this.optionProfit = props.optionProfit ?? 0;
-    this.optionTax = props.optionTax ?? 0;
     this.etfSales = props.etfSales ?? 0;
     this.etfProfit = props.etfProfit ?? 0;
-    this.etfTax = props.etfTax ?? 0;
     this.fiInfraSales = props.fiInfraSales ?? 0;
     this.fiInfraProfit = props.fiInfraProfit ?? 0;
     this.lossesCarriedOver = props.lossesCarriedOver ?? { ...EMPTY_LOSS_CARRY_OVER };
@@ -123,13 +110,7 @@ export class Darf {
 
   get totalLossesCarriedOver(): number {
     return (
-      this.lossesCarriedOver.stock +
-      this.lossesCarriedOver.dayTrade +
-      this.lossesCarriedOver.fii +
-      this.lossesCarriedOver.bdr +
-      this.lossesCarriedOver.unit +
-      this.lossesCarriedOver.option +
-      this.lossesCarriedOver.etf
+      this.lossesCarriedOver.swing + this.lossesCarriedOver.dayTrade + this.lossesCarriedOver.fii
     );
   }
 }

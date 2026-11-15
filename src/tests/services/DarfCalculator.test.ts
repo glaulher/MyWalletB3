@@ -50,13 +50,13 @@ describe('DarfCalculator', () => {
     expect(darfs[0].unitSales).toBe(4000);
     expect(darfs[0].unitProfit).toBe(1000);
     expect(darfs[0].isStockExempt).toBe(true);
-    expect(darfs[0].unitTax).toBe(0);
+    expect(darfs[0].swingTax).toBe(0);
     expect(darfs[0].taxDue).toBe(0);
   });
 
   it('should tax Units at 15% when the combined stock and unit sales exceed R$ 20.000', () => {
-    // Stocks: 100 @ 100 sold for 15000 (profit 5000)
-    // Units: 100 @ 30 sold for 10000 (profit 7000)
+    // Stocks: 100 @ 50 sold for 150 each (sales 15000, profit 10000)
+    // Units: 100 @ 30 sold for 100 each (sales 10000, profit 7000)
     // Combined sales = 25000 > 20000 -> both taxable at 15%
     const stockBuy = new Operation('1', new Date(2026, 7, 1), 'PETR4', 'buy', 100, 50, 0);
     const stockSell = new Operation('2', new Date(2026, 7, 5), 'PETR4', 'sell', 100, 150, 0);
@@ -67,8 +67,8 @@ describe('DarfCalculator', () => {
 
     expect(darfs.length).toBe(1);
     expect(darfs[0].isStockExempt).toBe(false);
-    expect(darfs[0].unitTax).toBe(1050); // 7000 * 15%
-    expect(darfs[0].stockTax).toBe(1500); // 5000 * 15%
+    // Units and stocks share the same pool: (10000 + 7000) * 15%
+    expect(darfs[0].swingTax).toBe(2550);
     expect(darfs[0].taxDue).toBe(2550);
   });
 
@@ -84,7 +84,7 @@ describe('DarfCalculator', () => {
     expect(darfs.length).toBe(1);
     expect(darfs[0].bdrSales).toBe(1500);
     expect(darfs[0].bdrProfit).toBe(500);
-    expect(darfs[0].bdrTax).toBe(75);
+    expect(darfs[0].swingTax).toBe(75);
     expect(darfs[0].taxDue).toBe(75);
   });
 
@@ -98,7 +98,7 @@ describe('DarfCalculator', () => {
     expect(darfs.length).toBe(1);
     expect(darfs[0].etfSales).toBe(1100);
     expect(darfs[0].etfProfit).toBe(100);
-    expect(darfs[0].etfTax).toBe(15);
+    expect(darfs[0].swingTax).toBe(15);
     expect(darfs[0].taxDue).toBe(15);
     expect(darfs[0].stockSales).toBe(0);
   });
@@ -235,7 +235,7 @@ describe('DarfCalculator', () => {
     expect(darfs.length).toBe(1);
     expect(darfs[0].optionSales).toBe(2500);
     expect(darfs[0].optionProfit).toBe(1500);
-    expect(darfs[0].optionTax).toBe(225);
+    expect(darfs[0].swingTax).toBe(225);
     expect(darfs[0].taxDue).toBe(225);
   });
 
@@ -276,8 +276,111 @@ describe('DarfCalculator', () => {
     expect(julyDarf?.taxDue).toBe(0);
 
     expect(augDarf?.optionProfit).toBe(2000);
-    expect(augDarf?.optionTax).toBe(150);
+    expect(augDarf?.swingTax).toBe(150);
     expect(augDarf?.taxDue).toBe(150);
-    expect(augDarf?.lossesCarriedOver.option).toBe(0);
+    expect(augDarf?.lossesCarriedOver.swing).toBe(0);
+  });
+
+  it('should offset a BDR loss against an ETF gain, since swing shares one pool', () => {
+    // July: BDR loss of 200
+    const bdrBuy = new Operation('1', new Date(2026, 6, 1), 'BERK34', 'buy', 10, 100, 0);
+    const bdrSell = new Operation('2', new Date(2026, 6, 15), 'BERK34', 'sell', 10, 80, 0);
+    // August: ETF gain of 2000 -> 2000 - 200 = 1800 taxable at 15%
+    const etfBuy = new Operation('3', new Date(2026, 7, 1), 'BOVA11', 'buy', 100, 10, 0);
+    const etfSell = new Operation('4', new Date(2026, 7, 15), 'BOVA11', 'sell', 100, 30, 0);
+
+    const darfs = calculator.calculate(
+      [bdrBuy, bdrSell, etfBuy, etfSell],
+      new Map<string, AssetType>([['BOVA11', 'etf']]),
+    );
+
+    const july = darfs.find((d) => d.monthYear === '07/2026');
+    const august = darfs.find((d) => d.monthYear === '08/2026');
+
+    expect(july?.bdrProfit).toBe(-200);
+    expect(july?.lossesCarriedOver.swing).toBe(200);
+    expect(august?.etfProfit).toBe(2000);
+    expect(august?.swingTaxableProfit).toBe(1800);
+    expect(august?.swingTax).toBe(270);
+    expect(august?.lossesCarriedOver.swing).toBe(0);
+  });
+
+  it('should not offset an FII loss against a stock gain, since FII has its own pool', () => {
+    // July: FII loss of 100
+    const fiiBuy = new Operation('1', new Date(2026, 6, 1), 'HGLG11', 'buy', 10, 100, 0);
+    const fiiSell = new Operation('2', new Date(2026, 6, 15), 'HGLG11', 'sell', 10, 90, 0);
+    // August: stock sales of 21000 (> 20k), profit 11000 -> full 15%, no FII offset
+    const stockBuy = new Operation('3', new Date(2026, 7, 1), 'PETR4', 'buy', 100, 100, 0);
+    const stockSell = new Operation('4', new Date(2026, 7, 15), 'PETR4', 'sell', 100, 210, 0);
+
+    const darfs = calculator.calculate([fiiBuy, fiiSell, stockBuy, stockSell]);
+
+    const august = darfs.find((d) => d.monthYear === '08/2026');
+
+    expect(august?.swingTaxableProfit).toBe(11000);
+    expect(august?.swingTax).toBe(1650);
+    expect(august?.lossesCarriedOver.fii).toBe(100);
+    expect(august?.lossesCarriedOver.swing).toBe(0);
+  });
+
+  it('should not offset a day trade loss against a swing gain', () => {
+    // July: day trade loss of 200
+    const dtBuy = new Operation('1', new Date(2026, 6, 10, 10, 0), 'PETR4', 'buy', 100, 10, 0);
+    const dtSell = new Operation('2', new Date(2026, 6, 10, 15, 0), 'PETR4', 'sell', 100, 8, 0);
+    // August: stock sales of 21000, profit 11000 -> full 15%
+    const stockBuy = new Operation('3', new Date(2026, 7, 1), 'VALE3', 'buy', 100, 100, 0);
+    const stockSell = new Operation('4', new Date(2026, 7, 15), 'VALE3', 'sell', 100, 210, 0);
+
+    const darfs = calculator.calculate([dtBuy, dtSell, stockBuy, stockSell]);
+
+    const august = darfs.find((d) => d.monthYear === '08/2026');
+
+    expect(august?.dayTradeProfit).toBe(0);
+    expect(august?.swingTax).toBe(1650);
+    expect(august?.lossesCarriedOver.dayTrade).toBe(200);
+  });
+
+  it('should not consume the swing pool with a gain that is exempt by the 20k limit', () => {
+    // July: ETF loss of 200 feeds the pool
+    const etfBuy = new Operation('1', new Date(2026, 6, 1), 'BOVA11', 'buy', 10, 100, 0);
+    const etfSell = new Operation('2', new Date(2026, 6, 15), 'BOVA11', 'sell', 10, 80, 0);
+    // August: exempt stock gain of 1000 (sales 2000) -> no tax and no offset
+    const stockBuy = new Operation('3', new Date(2026, 7, 1), 'PETR4', 'buy', 100, 10, 0);
+    const stockSell = new Operation('4', new Date(2026, 7, 15), 'PETR4', 'sell', 100, 20, 0);
+
+    const darfs = calculator.calculate(
+      [etfBuy, etfSell, stockBuy, stockSell],
+      new Map<string, AssetType>([['BOVA11', 'etf']]),
+    );
+
+    const august = darfs.find((d) => d.monthYear === '08/2026');
+
+    expect(august?.isStockExempt).toBe(true);
+    expect(august?.stockProfit).toBe(1000);
+    expect(august?.swingTax).toBe(0);
+    expect(august?.lossesCarriedOver.swing).toBe(200);
+  });
+
+  it('should feed the swing pool with a loss from an exempt month', () => {
+    // August: exempt stock loss of 1000 (sales 1000)
+    const stockBuy = new Operation('1', new Date(2026, 7, 1), 'PETR4', 'buy', 100, 20, 0);
+    const stockSell = new Operation('2', new Date(2026, 7, 15), 'PETR4', 'sell', 100, 10, 0);
+    // September: ETF gain of 500 -> fully absorbed by the 1000 loss
+    const etfBuy = new Operation('3', new Date(2026, 8, 1), 'BOVA11', 'buy', 10, 100, 0);
+    const etfSell = new Operation('4', new Date(2026, 8, 15), 'BOVA11', 'sell', 10, 150, 0);
+
+    const darfs = calculator.calculate(
+      [stockBuy, stockSell, etfBuy, etfSell],
+      new Map<string, AssetType>([['BOVA11', 'etf']]),
+    );
+
+    const august = darfs.find((d) => d.monthYear === '08/2026');
+    const september = darfs.find((d) => d.monthYear === '09/2026');
+
+    expect(august?.isStockExempt).toBe(true);
+    expect(august?.lossesCarriedOver.swing).toBe(1000);
+    expect(september?.etfProfit).toBe(500);
+    expect(september?.swingTax).toBe(0);
+    expect(september?.lossesCarriedOver.swing).toBe(500);
   });
 });

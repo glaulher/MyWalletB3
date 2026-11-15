@@ -80,20 +80,12 @@ interface DayTradeResult {
 /** Taxes computed for a single competence, before the DARF minimum is applied. */
 interface BucketTaxes {
   isStockExempt: boolean;
+  swingTaxable: number;
+  swingTax: number;
   dayTradeTaxable: number;
   dayTradeTax: number;
-  stockTaxable: number;
-  stockTax: number;
-  unitTaxable: number;
-  unitTax: number;
-  bdrTaxable: number;
-  bdrTax: number;
-  etfTaxable: number;
-  etfTax: number;
   fiiTaxable: number;
   fiiTax: number;
-  optionTaxable: number;
-  optionTax: number;
 }
 
 interface DarfMinimumResult {
@@ -121,13 +113,9 @@ function taxableAfterLosses(profit: number, pool: LossPool): number {
 
 function createPools(): TaxPools {
   return {
-    stock: { value: 0 },
+    swing: { value: 0 },
     dayTrade: { value: 0 },
     fii: { value: 0 },
-    bdr: { value: 0 },
-    unit: { value: 0 },
-    option: { value: 0 },
-    etf: { value: 0 },
   };
 }
 
@@ -214,15 +202,7 @@ export class DarfCalculator {
 
     for (const bucket of buckets) {
       const taxes = this.computeTaxes(bucket, pools);
-      const monthTax = round2(
-        taxes.dayTradeTax +
-          taxes.stockTax +
-          taxes.unitTax +
-          taxes.bdrTax +
-          taxes.etfTax +
-          taxes.fiiTax +
-          taxes.optionTax,
-      );
+      const monthTax = round2(taxes.swingTax + taxes.dayTradeTax + taxes.fiiTax);
       const minimum = applyDarfMinimum(monthTax, pendingTax);
       pendingTax = minimum.pendingTax;
 
@@ -394,37 +374,33 @@ export class DarfCalculator {
     const isStockExempt = bucket.stockSales + bucket.unitSales <= STOCK_EXEMPTION_LIMIT;
 
     const dayTradeTaxable = taxableAfterLosses(bucket.dayTradeProfit, pools.dayTrade);
-
-    // In an exempt month the gain is not taxed, but a loss still enters the pool.
-    const stockTaxable = isStockExempt
-      ? this.absorbLossOnly(bucket.stockProfit, pools.stock)
-      : taxableAfterLosses(bucket.stockProfit, pools.stock);
-    const unitTaxable = isStockExempt
-      ? this.absorbLossOnly(bucket.unitProfit, pools.unit)
-      : taxableAfterLosses(bucket.unitProfit, pools.unit);
-
-    const bdrTaxable = taxableAfterLosses(bucket.bdrProfit, pools.bdr);
-    const etfTaxable = taxableAfterLosses(bucket.etfProfit, pools.etf);
     const fiiTaxable = taxableAfterLosses(bucket.fiiProfit, pools.fii);
-    const optionTaxable = taxableAfterLosses(bucket.optionProfit, pools.option);
+    const swingTaxable = taxableAfterLosses(this.swingNet(bucket, isStockExempt), pools.swing);
 
     return {
       isStockExempt,
+      swingTaxable,
+      swingTax: swingTaxable * SWING_RATE,
       dayTradeTaxable,
       dayTradeTax: dayTradeTaxable * DAY_TRADE_RATE,
-      stockTaxable,
-      stockTax: stockTaxable * SWING_RATE,
-      unitTaxable,
-      unitTax: unitTaxable * SWING_RATE,
-      bdrTaxable,
-      bdrTax: bdrTaxable * SWING_RATE,
-      etfTaxable,
-      etfTax: etfTaxable * SWING_RATE,
       fiiTaxable,
       fiiTax: fiiTaxable * FII_RATE,
-      optionTaxable,
-      optionTax: optionTaxable * SWING_RATE,
     };
+  }
+
+  /**
+   * Net result of the swing pool: stocks, units, BDRs, ETFs and options offset
+   * each other (IN RFB 1585, art. 64).
+   *
+   * In an exempt month the stock/unit gain is not taxed, so it stays out of the
+   * net — but its loss still feeds the pool, since the Receita accepts
+   * compensating losses from exempt months as long as that month is reported in
+   * the Demonstrativo. FI-Infra is exempt income, so its loss is not deductible.
+   */
+  private swingNet(bucket: MonthlyTaxBucket, isStockExempt: boolean): number {
+    const stockPart = isStockExempt ? Math.min(bucket.stockProfit, 0) : bucket.stockProfit;
+    const unitPart = isStockExempt ? Math.min(bucket.unitProfit, 0) : bucket.unitProfit;
+    return stockPart + unitPart + bucket.bdrProfit + bucket.etfProfit + bucket.optionProfit;
   }
 
   private createDarf(
@@ -440,8 +416,8 @@ export class DarfCalculator {
       isStockExempt: taxes.isStockExempt,
       stockSales: round2(bucket.stockSales),
       stockProfit: round2(bucket.stockProfit),
-      stockTaxableProfit: round2(taxes.stockTaxable),
-      stockTax: round2(taxes.stockTax),
+      swingTaxableProfit: round2(taxes.swingTaxable),
+      swingTax: round2(taxes.swingTax),
       dayTradeProfit: round2(bucket.dayTradeProfit),
       dayTradeTax: round2(taxes.dayTradeTax),
       fiiSales: round2(bucket.fiiSales),
@@ -449,16 +425,12 @@ export class DarfCalculator {
       fiiTax: round2(taxes.fiiTax),
       bdrSales: round2(bucket.bdrSales),
       bdrProfit: round2(bucket.bdrProfit),
-      bdrTax: round2(taxes.bdrTax),
       unitSales: round2(bucket.unitSales),
       unitProfit: round2(bucket.unitProfit),
-      unitTax: round2(taxes.unitTax),
       optionSales: round2(bucket.optionSales),
       optionProfit: round2(bucket.optionProfit),
-      optionTax: round2(taxes.optionTax),
       etfSales: round2(bucket.etfSales),
       etfProfit: round2(bucket.etfProfit),
-      etfTax: round2(taxes.etfTax),
       fiInfraSales: round2(bucket.fiInfraSales),
       fiInfraProfit: round2(bucket.fiInfraProfit),
       lossesCarriedOver: snapshotPools(pools),
@@ -466,18 +438,6 @@ export class DarfCalculator {
       taxAccumulated,
       warnings: bucket.warnings,
     });
-  }
-
-  /**
-   * In an exempt month the gain is not taxed, but a loss still enters the
-   * carry-over pool: the Receita accepts compensating losses from exempt
-   * months as long as that month is reported in the Demonstrativo.
-   */
-  private absorbLossOnly(profit: number, pool: LossPool): number {
-    if (profit < 0) {
-      pool.value += Math.abs(profit);
-    }
-    return 0;
   }
 
   private calculateDueDate(baseDate: Date): Date {

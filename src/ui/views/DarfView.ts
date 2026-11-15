@@ -50,7 +50,7 @@ export class DarfView {
         <div class="view-header">
           <div>
             <h2 class="view-title">${Icons.calculator(22)} Calculadora e Apuração de DARF</h2>
-            <p class="view-subtitle">Ações e Units Swing 15% (isenção até R$ 20 mil nas vendas), Day Trade 20%, Opções 15%, BDRs 15%, ETFs 15%, FIIs 20% e FI-Infra isento para pessoa física. DARF abaixo de R$ 10,00 acumula para o mês seguinte.</p>
+            <p class="view-subtitle">Ações e Units Swing 15% (isenção até R$ 20 mil nas vendas), Day Trade 20%, Opções 15%, BDRs 15%, ETFs 15%, FIIs 20% e FI-Infra isento para pessoa física. Prejuízos compensam apenas dentro do mesmo grupo: swing (ações, units, BDRs, ETFs e opções), day trade e FII. DARF abaixo de R$ 10,00 acumula para o mês seguinte.</p>
           </div>
         </div>
 
@@ -164,6 +164,12 @@ export class DarfView {
     const profitCell = (value: number): string =>
       `<td class="text-right font-mono ${value > 0 ? 'text-success' : value < 0 ? 'text-danger' : ''}">${money(value)}</td>`;
 
+    const lossBreakdown = [
+      `Swing: ${money(darf.lossesCarriedOver.swing)}`,
+      `Day Trade: ${money(darf.lossesCarriedOver.dayTrade)}`,
+      `FII: ${money(darf.lossesCarriedOver.fii)}`,
+    ].join(' | ');
+
     return `
       <tr>
         <td class="font-bold font-mono">${darf.monthYear}${warningBadge}</td>
@@ -177,7 +183,7 @@ export class DarfView {
         ${profitCell(darf.etfProfit)}
         ${profitCell(darf.fiiProfit)}
         ${profitCell(darf.fiInfraProfit)}
-        <td class="text-right font-mono text-muted">${money(darf.totalLossesCarriedOver)}</td>
+        <td class="text-right font-mono text-muted" title="${lossBreakdown}">${money(darf.totalLossesCarriedOver)}</td>
         <td class="text-right font-mono ${taxClass}">${money(darf.taxDue)}${accumulationBadge}</td>
         <td>${dueDateStr}</td>
       </tr>
