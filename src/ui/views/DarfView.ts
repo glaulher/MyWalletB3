@@ -144,7 +144,15 @@ export class DarfView {
       ? Badge.generateHtml({ label: 'Isento (< 20k)', variant: 'info' })
       : Badge.generateHtml({ label: 'Tributável (> 20k)', variant: 'warning' });
 
-    const taxClass = darf.taxDue > 0 ? 'font-bold text-danger' : 'text-muted';
+    // Non-zero DARF is the number the user has to pay: give it a red pill.
+    const taxAmount =
+      darf.taxDue > 0
+        ? Badge.generateHtml({
+            label: money(darf.taxDue),
+            variant: 'danger',
+            className: 'font-mono',
+          })
+        : `<span class="text-muted font-mono">${money(darf.taxDue)}</span>`;
     const dueDateStr = darf.dueDate
       ? `${String(darf.dueDate.getDate()).padStart(2, '0')}/${String(darf.dueDate.getMonth() + 1).padStart(2, '0')}/${darf.dueDate.getFullYear()}`
       : '-';
@@ -184,7 +192,7 @@ export class DarfView {
         ${profitCell(darf.fiiProfit)}
         ${profitCell(darf.fiInfraProfit)}
         <td class="text-right font-mono text-muted" title="${lossBreakdown}">${money(darf.totalLossesCarriedOver)}</td>
-        <td class="text-right font-mono ${taxClass}">${money(darf.taxDue)}${accumulationBadge}</td>
+        <td class="text-right">${taxAmount}${accumulationBadge}</td>
         <td>${dueDateStr}</td>
       </tr>
     `;
