@@ -5,6 +5,7 @@ export type BadgeVariant =
   | 'bdr'
   | 'unit'
   | 'option'
+  | 'etf'
   | 'buy'
   | 'sell'
   | 'info'
@@ -47,6 +48,8 @@ export class Badge {
         return 'badge-type-unit';
       case 'option':
         return 'badge-type-option';
+      case 'etf':
+        return 'badge-type-etf';
       case 'buy':
         return 'badge-buy';
       case 'sell':

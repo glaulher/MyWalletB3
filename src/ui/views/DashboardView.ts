@@ -220,12 +220,17 @@ export class DashboardView {
             await this.invalidateAndRefresh();
           },
           this.controller.getOperationRepo(),
+          this.controller.getAssetRepo(),
         );
         await correctionsView.render();
         break;
       }
       case 'darf': {
-        const darfView = new DarfView(targetPane, this.controller.getOperationRepo());
+        const darfView = new DarfView(
+          targetPane,
+          this.controller.getOperationRepo(),
+          this.controller.getAssetRepo(),
+        );
         await darfView.render();
         break;
       }

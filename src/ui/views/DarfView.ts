@@ -1,38 +1,56 @@
 import { DarfCalculator } from '../../core/services/DarfCalculator.ts';
+import { Darf } from '../../core/entities/Darf.ts';
 import { IOperationRepository } from '../../core/repositories/IOperationRepository.ts';
+import { IAssetRepository } from '../../core/repositories/IAssetRepository.ts';
 import { PersistentOperationRepository } from '../../infrastructure/repositories/PersistentOperationRepository.ts';
+import { PersistentAssetRepository } from '../../infrastructure/repositories/PersistentAssetRepository.ts';
+import { AssetType } from '../../core/entities/Asset.ts';
 import { Badge } from '../components/Badge.ts';
+import { Banner } from '../components/Banner.ts';
 import { KpiCard } from '../components/KpiCard.ts';
 import { Icons } from '../components/Icons.ts';
+
+const money = (value: number): string =>
+  `R$ ${value.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export class DarfView {
   private container: HTMLElement;
   private operationRepo: IOperationRepository;
+  private assetRepo: IAssetRepository;
   private darfCalculator = new DarfCalculator();
 
   constructor(
     container: HTMLElement,
     operationRepo: IOperationRepository = new PersistentOperationRepository(),
+    assetRepo: IAssetRepository = new PersistentAssetRepository(),
   ) {
     this.container = container;
     this.operationRepo = operationRepo;
+    this.assetRepo = assetRepo;
   }
 
   async render(): Promise<void> {
     const operations = await this.operationRepo.getAll();
-    const darfs = this.darfCalculator.calculate(operations);
+    const assets = await this.assetRepo.getAll();
+    const assetTypes = new Map<string, AssetType>(
+      assets.map((asset) => [asset.ticker.toUpperCase(), asset.type]),
+    );
+
+    const darfs = this.darfCalculator.calculate(operations, assetTypes);
 
     const totalTaxDue = darfs.reduce((acc, d) => acc + d.taxDue, 0);
     const monthsWithTax = darfs.filter((d) => d.taxDue > 0).length;
     const latestDarf = darfs.length > 0 ? darfs[0] : null;
     const accumulatedLoss = latestDarf ? latestDarf.totalLossesCarriedOver : 0;
+    const accumulatedDarf = darfs.length > 0 ? darfs[0].taxAccumulated : 0;
+    const monthsWithWarnings = darfs.filter((d) => d.warnings.length > 0).length;
 
     this.container.innerHTML = `
       <div class="view-content">
         <div class="view-header">
           <div>
             <h2 class="view-title">${Icons.calculator(22)} Calculadora e Apuração de DARF</h2>
-            <p class="view-subtitle">Apuração mensal segundo regras da B3/Receita: Ações Swing 15% (isenção até R$ 20k), Day Trade 20%, Opções Swing 15% (sem isenção), Units (ex: TAEE11) 20% fixa, BDRs 20% fixa e FIIs 20% fixa.</p>
+            <p class="view-subtitle">Ações e Units Swing 15% (isenção até R$ 20 mil nas vendas), Day Trade 20%, Opções 15%, BDRs 15%, ETFs 15%, FIIs 20% e FI-Infra isento para pessoa física. DARF abaixo de R$ 10,00 acumula para o mês seguinte.</p>
           </div>
         </div>
 
@@ -41,7 +59,7 @@ export class DarfView {
           ${KpiCard.generateHtml({
             title: 'Total de Imposto Devido',
             icon: Icons.dollarSign(18),
-            value: `R$ ${totalTaxDue.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+            value: money(totalTaxDue),
             subtext: `${monthsWithTax} meses com imposto a pagar`,
           })}
           ${KpiCard.generateHtml({
@@ -53,16 +71,27 @@ export class DarfView {
           ${KpiCard.generateHtml({
             title: 'Prejuízo a Compensar',
             icon: Icons.trendingDown(18, 'text-danger'),
-            value: `R$ ${accumulatedLoss.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`,
+            value: money(accumulatedLoss),
             subtext: 'Saldo acumulado para meses futuros',
           })}
           ${KpiCard.generateHtml({
-            title: 'Código da Receita',
-            icon: Icons.tag(18),
-            value: '6015',
-            subtext: 'Pessoa Física - Ganhos Líquidos em Bolsa',
+            title: 'Acumulado p/ DARF',
+            icon: Icons.calendar(18),
+            value: money(accumulatedDarf),
+            subtext: 'Abaixo de R$ 10,00, soma no mês seguinte',
           })}
         </div>
+
+        ${
+          monthsWithWarnings > 0
+            ? `<div style="margin-top: 16px;">
+                ${Banner.generateHtml({
+                  type: 'error',
+                  message: `${monthsWithWarnings} ${monthsWithWarnings === 1 ? 'competência tem' : 'competências têm'} venda maior que a custódia registrada. O imposto pode estar subestimado — importe o histórico de compras anterior.`,
+                })}
+              </div>`
+            : ''
+        }
 
         <!-- Tabela Mensal -->
         <div class="card table-card" style="margin-top: 24px;">
@@ -88,60 +117,18 @@ export class DarfView {
                     <th class="text-right">Lucro Ações (15%)</th>
                     <th class="text-right">Day Trade (20%)</th>
                     <th class="text-right">Opções (15%)</th>
-                    <th class="text-right">Units TAEE11 (20%)</th>
-                    <th class="text-right">BDRs (20%)</th>
+                    <th class="text-right">Units (15%)</th>
+                    <th class="text-right">BDRs (15%)</th>
+                    <th class="text-right">ETFs (15%)</th>
                     <th class="text-right">FIIs (20%)</th>
+                    <th class="text-right">FI-Infra (isento)</th>
                     <th class="text-right">Prejuízo a Transp.</th>
                     <th class="text-right">DARF Devido</th>
                     <th>Vencimento</th>
                   </tr>
                 </thead>
                 <tbody>
-                  ${darfs
-                    .map((d) => {
-                      const isExemptBadge = d.isStockExempt
-                        ? Badge.generateHtml({ label: 'Isento (< 20k)', variant: 'info' })
-                        : Badge.generateHtml({ label: 'Tributável (> 20k)', variant: 'warning' });
-
-                      const taxClass = d.taxDue > 0 ? 'font-bold text-danger' : 'text-muted';
-                      const dueDateStr = d.dueDate
-                        ? `${String(d.dueDate.getDate()).padStart(2, '0')}/${String(d.dueDate.getMonth() + 1).padStart(2, '0')}/${d.dueDate.getFullYear()}`
-                        : '-';
-
-                      return `
-                      <tr>
-                        <td class="font-bold font-mono">${d.monthYear}</td>
-                        <td class="text-right font-mono">R$ ${d.stockSales.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</td>
-                        <td>${isExemptBadge}</td>
-                        <td class="text-right font-mono ${d.stockProfit > 0 ? 'text-success' : d.stockProfit < 0 ? 'text-danger' : ''}">
-                          R$ ${d.stockProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td class="text-right font-mono ${d.dayTradeProfit > 0 ? 'text-success' : d.dayTradeProfit < 0 ? 'text-danger' : ''}">
-                          R$ ${d.dayTradeProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td class="text-right font-mono ${d.optionProfit > 0 ? 'text-success' : d.optionProfit < 0 ? 'text-danger' : ''}">
-                          R$ ${d.optionProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td class="text-right font-mono ${d.unitProfit > 0 ? 'text-success' : d.unitProfit < 0 ? 'text-danger' : ''}">
-                          R$ ${d.unitProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td class="text-right font-mono ${d.bdrProfit > 0 ? 'text-success' : d.bdrProfit < 0 ? 'text-danger' : ''}">
-                          R$ ${d.bdrProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td class="text-right font-mono ${d.fiiProfit > 0 ? 'text-success' : d.fiiProfit < 0 ? 'text-danger' : ''}">
-                          R$ ${d.fiiProfit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td class="text-right font-mono text-muted">
-                          R$ ${d.totalLossesCarriedOver.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td class="text-right font-mono ${taxClass}">
-                          R$ ${d.taxDue.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                        </td>
-                        <td>${dueDateStr}</td>
-                      </tr>
-                    `;
-                    })
-                    .join('')}
+                  ${darfs.map((d) => this.renderRow(d)).join('')}
                 </tbody>
               </table>
             </div>
@@ -149,6 +136,51 @@ export class DarfView {
           }
         </div>
       </div>
+    `;
+  }
+
+  private renderRow(darf: Darf): string {
+    const isExemptBadge = darf.isStockExempt
+      ? Badge.generateHtml({ label: 'Isento (< 20k)', variant: 'info' })
+      : Badge.generateHtml({ label: 'Tributável (> 20k)', variant: 'warning' });
+
+    const taxClass = darf.taxDue > 0 ? 'font-bold text-danger' : 'text-muted';
+    const dueDateStr = darf.dueDate
+      ? `${String(darf.dueDate.getDate()).padStart(2, '0')}/${String(darf.dueDate.getMonth() + 1).padStart(2, '0')}/${darf.dueDate.getFullYear()}`
+      : '-';
+
+    const accumulationBadge =
+      darf.taxAccumulated > 0
+        ? `<div class="text-muted" style="font-size: 11px; margin-top: 4px;">+ ${money(darf.taxAccumulated)} acumulado</div>`
+        : '';
+
+    const warningBadge =
+      darf.warnings.length > 0
+        ? `<div style="margin-top: 4px;" title="${darf.warnings.join(' | ')}">
+            ${Badge.generateHtml({ label: '⚠ custódia', variant: 'danger' })}
+          </div>`
+        : '';
+
+    const profitCell = (value: number): string =>
+      `<td class="text-right font-mono ${value > 0 ? 'text-success' : value < 0 ? 'text-danger' : ''}">${money(value)}</td>`;
+
+    return `
+      <tr>
+        <td class="font-bold font-mono">${darf.monthYear}${warningBadge}</td>
+        <td class="text-right font-mono">${money(darf.stockSales)}</td>
+        <td>${isExemptBadge}</td>
+        ${profitCell(darf.stockProfit)}
+        ${profitCell(darf.dayTradeProfit)}
+        ${profitCell(darf.optionProfit)}
+        ${profitCell(darf.unitProfit)}
+        ${profitCell(darf.bdrProfit)}
+        ${profitCell(darf.etfProfit)}
+        ${profitCell(darf.fiiProfit)}
+        ${profitCell(darf.fiInfraProfit)}
+        <td class="text-right font-mono text-muted">${money(darf.totalLossesCarriedOver)}</td>
+        <td class="text-right font-mono ${taxClass}">${money(darf.taxDue)}${accumulationBadge}</td>
+        <td>${dueDateStr}</td>
+      </tr>
     `;
   }
 }

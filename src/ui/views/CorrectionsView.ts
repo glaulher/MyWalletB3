@@ -1,5 +1,8 @@
 import { IOperationRepository } from '../../core/repositories/IOperationRepository.ts';
+import { IAssetRepository } from '../../core/repositories/IAssetRepository.ts';
 import { PersistentOperationRepository } from '../../infrastructure/repositories/PersistentOperationRepository.ts';
+import { PersistentAssetRepository } from '../../infrastructure/repositories/PersistentAssetRepository.ts';
+import { Asset } from '../../core/entities/Asset.ts';
 import { AveragePriceCalculator } from '../../core/services/AveragePriceCalculator.ts';
 import { B3PositionParser, B3PositionItem } from '../../core/services/B3PositionParser.ts';
 import {
@@ -20,6 +23,7 @@ export class CorrectionsView {
 
   private container: HTMLElement;
   private operationRepo: IOperationRepository;
+  private assetRepo: IAssetRepository;
   private onDataChanged?: () => Promise<void>;
 
   private calculator = new AveragePriceCalculator();
@@ -37,10 +41,12 @@ export class CorrectionsView {
     container: HTMLElement,
     onDataChanged?: () => Promise<void>,
     operationRepo: IOperationRepository = new PersistentOperationRepository(),
+    assetRepo: IAssetRepository = new PersistentAssetRepository(),
   ) {
     this.container = container;
     this.onDataChanged = onDataChanged;
     this.operationRepo = operationRepo;
+    this.assetRepo = assetRepo;
     if (CorrectionsView.cachedB3Items) {
       this.b3Items = CorrectionsView.cachedB3Items;
     }
@@ -743,6 +749,12 @@ export class CorrectionsView {
           this.b3Items = this.positionParser.parse(buffer);
           CorrectionsView.cachedB3Items = this.b3Items;
           CorrectionsView.cachedFileName = file.name;
+          // The position file is the authoritative source for asset types
+          // (ETF vs FII vs FI-Infra vs unit): persist it so DARF and the
+          // portfolio use the real classification instead of ticker heuristics.
+          await this.assetRepo.saveAll(
+            this.b3Items.map((item) => new Asset(item.ticker, item.assetType, '')),
+          );
           this.statusMessage = {
             text: `Planilha "${file.name}" carregada com sucesso! ${this.b3Items.length} ativos oficiais analisados da B3.`,
             type: 'success',

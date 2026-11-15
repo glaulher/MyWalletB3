@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import { DarfCalculator } from '../../core/services/DarfCalculator.ts';
 import { Operation } from '../../core/entities/Operation.ts';
+import { AssetType } from '../../core/entities/Asset.ts';
 
 describe('DarfCalculator', () => {
   const calculator = new DarfCalculator();
@@ -37,10 +38,9 @@ describe('DarfCalculator', () => {
     expect(darfs[0].taxDue).toBe(750);
   });
 
-  it('should calculate 20% fixed tax on Units (like TAEE11) without 20k exemption', () => {
+  it('should apply the 15% rate and the 20k exemption to Units (like TAEE11), since units are shares', () => {
     // Buy 100 @ 30 = 3000 on day 1
-    // Sell 100 @ 40 = 4000 on day 15 (Total sales 4000 < 20000, but Units have 20% fixed tax)
-    // Profit = 1000 -> 20% = 200
+    // Sell 100 @ 40 = 4000 on day 15 (sales 4000 <= 20000 -> exempt)
     const op1 = new Operation('1', new Date(2026, 7, 1), 'TAEE11', 'buy', 100, 30, 0);
     const op2 = new Operation('2', new Date(2026, 7, 15), 'TAEE11', 'sell', 100, 40, 0);
 
@@ -49,14 +49,33 @@ describe('DarfCalculator', () => {
     expect(darfs.length).toBe(1);
     expect(darfs[0].unitSales).toBe(4000);
     expect(darfs[0].unitProfit).toBe(1000);
-    expect(darfs[0].unitTax).toBe(200);
-    expect(darfs[0].taxDue).toBe(200);
+    expect(darfs[0].isStockExempt).toBe(true);
+    expect(darfs[0].unitTax).toBe(0);
+    expect(darfs[0].taxDue).toBe(0);
   });
 
-  it('should calculate 20% fixed tax on BDRs without 20k exemption', () => {
+  it('should tax Units at 15% when the combined stock and unit sales exceed R$ 20.000', () => {
+    // Stocks: 100 @ 100 sold for 15000 (profit 5000)
+    // Units: 100 @ 30 sold for 10000 (profit 7000)
+    // Combined sales = 25000 > 20000 -> both taxable at 15%
+    const stockBuy = new Operation('1', new Date(2026, 7, 1), 'PETR4', 'buy', 100, 50, 0);
+    const stockSell = new Operation('2', new Date(2026, 7, 5), 'PETR4', 'sell', 100, 150, 0);
+    const unitBuy = new Operation('3', new Date(2026, 7, 2), 'TAEE11', 'buy', 100, 30, 0);
+    const unitSell = new Operation('4', new Date(2026, 7, 6), 'TAEE11', 'sell', 100, 100, 0);
+
+    const darfs = calculator.calculate([stockBuy, stockSell, unitBuy, unitSell]);
+
+    expect(darfs.length).toBe(1);
+    expect(darfs[0].isStockExempt).toBe(false);
+    expect(darfs[0].unitTax).toBe(1050); // 7000 * 15%
+    expect(darfs[0].stockTax).toBe(1500); // 5000 * 15%
+    expect(darfs[0].taxDue).toBe(2550);
+  });
+
+  it('should calculate 15% fixed tax on BDRs without 20k exemption', () => {
     // Buy 10 @ 100 = 1000 on day 1
     // Sell 10 @ 150 = 1500 on day 15
-    // Profit = 500 -> 20% = 100
+    // Profit = 500 -> 15% = 75
     const op1 = new Operation('1', new Date(2026, 7, 1), 'BERK34', 'buy', 10, 100, 0);
     const op2 = new Operation('2', new Date(2026, 7, 15), 'BERK34', 'sell', 10, 150, 0);
 
@@ -65,8 +84,86 @@ describe('DarfCalculator', () => {
     expect(darfs.length).toBe(1);
     expect(darfs[0].bdrSales).toBe(1500);
     expect(darfs[0].bdrProfit).toBe(500);
-    expect(darfs[0].bdrTax).toBe(100);
-    expect(darfs[0].taxDue).toBe(100);
+    expect(darfs[0].bdrTax).toBe(75);
+    expect(darfs[0].taxDue).toBe(75);
+  });
+
+  it('should tax ETFs at 15% even when sales are below R$ 20.000', () => {
+    // Index funds are explicitly excluded from the 20k exemption
+    const op1 = new Operation('1', new Date(2026, 7, 1), 'BOVA11', 'buy', 10, 100, 0);
+    const op2 = new Operation('2', new Date(2026, 7, 15), 'BOVA11', 'sell', 10, 110, 0);
+
+    const darfs = calculator.calculate([op1, op2], new Map<string, AssetType>([['BOVA11', 'etf']]));
+
+    expect(darfs.length).toBe(1);
+    expect(darfs[0].etfSales).toBe(1100);
+    expect(darfs[0].etfProfit).toBe(100);
+    expect(darfs[0].etfTax).toBe(15);
+    expect(darfs[0].taxDue).toBe(15);
+    expect(darfs[0].stockSales).toBe(0);
+  });
+
+  it('should not tax FI-Infra gains, which are exempt for individuals', () => {
+    const op1 = new Operation('1', new Date(2026, 7, 1), 'CPTI11', 'buy', 10, 100, 0);
+    const op2 = new Operation('2', new Date(2026, 7, 15), 'CPTI11', 'sell', 10, 130, 0);
+
+    const darfs = calculator.calculate([op1, op2]);
+
+    expect(darfs.length).toBe(1);
+    expect(darfs[0].fiInfraSales).toBe(1300);
+    expect(darfs[0].fiInfraProfit).toBe(300);
+    expect(darfs[0].taxDue).toBe(0);
+  });
+
+  it('should accumulate DARF below R$ 10,00 into the following month', () => {
+    // July: BDR profit 40 -> tax 6 (below the DARF minimum)
+    const julBuy = new Operation('1', new Date(2026, 6, 1), 'BERK34', 'buy', 10, 100, 0);
+    const julSell = new Operation('2', new Date(2026, 6, 15), 'BERK34', 'sell', 10, 104, 0);
+    // August: BDR profit 100 -> tax 15, plus the 6 accumulated = 21
+    const augBuy = new Operation('3', new Date(2026, 7, 1), 'BERK34', 'buy', 10, 100, 0);
+    const augSell = new Operation('4', new Date(2026, 7, 15), 'BERK34', 'sell', 10, 110, 0);
+
+    const darfs = calculator.calculate([julBuy, julSell, augBuy, augSell]);
+
+    const july = darfs.find((d) => d.monthYear === '07/2026');
+    const august = darfs.find((d) => d.monthYear === '08/2026');
+
+    expect(july?.taxDue).toBe(0);
+    expect(july?.taxAccumulated).toBe(6);
+    expect(august?.taxDue).toBe(21);
+    expect(august?.taxAccumulated).toBe(0);
+  });
+
+  it('should not treat technical reconciliation adjustments as taxable sales', () => {
+    // A ticker conversion is a technical sell at the average price: no tax, and
+    // it must not count towards the monthly sales total.
+    const buy = new Operation('1', new Date(2026, 7, 1), 'IRDM11', 'buy', 10, 100, 0);
+    const conversionSell = new Operation(
+      '2',
+      new Date(2026, 7, 15),
+      'IRDM11',
+      'sell',
+      10,
+      100,
+      0,
+      'Incorporação / Conversão (IRIM11)',
+      'corr_conv_IRDM11_IRIM11_1',
+    );
+
+    const darfs = calculator.calculate([buy, conversionSell]);
+
+    expect(darfs.length).toBe(0);
+  });
+
+  it('should flag a sale larger than the recorded custody instead of silently zeroing it', () => {
+    const buy = new Operation('1', new Date(2026, 7, 1), 'PETR4', 'buy', 1, 30, 0);
+    const sell = new Operation('2', new Date(2026, 7, 15), 'PETR4', 'sell', 5, 40, 0);
+
+    const darfs = calculator.calculate([buy, sell]);
+
+    expect(darfs.length).toBe(1);
+    expect(darfs[0].warnings.length).toBe(1);
+    expect(darfs[0].warnings[0]).toContain('PETR4');
   });
 
   it('should calculate 20% tax on Day Trade (bought and sold on the same day)', () => {

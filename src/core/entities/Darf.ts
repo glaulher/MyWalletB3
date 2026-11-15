@@ -5,6 +5,7 @@ export interface LossCarryOver {
   bdr: number;
   unit: number;
   option: number;
+  etf: number;
 }
 
 export class Darf {
@@ -31,6 +32,11 @@ export class Darf {
     public readonly optionSales: number = 0,
     public readonly optionProfit: number = 0,
     public readonly optionTax: number = 0,
+    public readonly etfSales: number = 0,
+    public readonly etfProfit: number = 0,
+    public readonly etfTax: number = 0,
+    public readonly fiInfraSales: number = 0,
+    public readonly fiInfraProfit: number = 0,
     public readonly lossesCarriedOver: LossCarryOver = {
       stock: 0,
       dayTrade: 0,
@@ -38,8 +44,13 @@ export class Darf {
       bdr: 0,
       unit: 0,
       option: 0,
+      etf: 0,
     },
     public readonly dueDate?: Date,
+    /** Tax withheld from payment because it is below the R$ 10,00 DARF minimum. */
+    public readonly taxAccumulated: number = 0,
+    /** Data problems that make this month's tax unreliable (e.g. selling more than the recorded custody). */
+    public readonly warnings: string[] = [],
   ) {}
 
   get totalLossesCarriedOver(): number {
@@ -49,7 +60,8 @@ export class Darf {
       this.lossesCarriedOver.fii +
       this.lossesCarriedOver.bdr +
       this.lossesCarriedOver.unit +
-      this.lossesCarriedOver.option
+      this.lossesCarriedOver.option +
+      this.lossesCarriedOver.etf
     );
   }
 }

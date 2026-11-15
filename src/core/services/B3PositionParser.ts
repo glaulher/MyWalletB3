@@ -12,6 +12,55 @@ export interface B3PositionItem {
   institutions: string[];
 }
 
+type PositionSheetKind = 'etf' | 'bdr' | 'option' | 'fund' | 'equity';
+
+function normalizeLabel(value: unknown): string {
+  return String(value ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+/**
+ * The sheet a B3 position row came from is authoritative: GOLD11 lives in the
+ * ETF sheet even though its ticker ends in 11 like a FII.
+ */
+function sheetKind(sheetName: string): PositionSheetKind {
+  const name = normalizeLabel(sheetName);
+  if (name.includes('etf')) return 'etf';
+  if (name.includes('bdr')) return 'bdr';
+  if (name.includes('opc') || name.includes('deriv')) return 'option';
+  if (name.includes('fundo')) return 'fund';
+  return 'equity';
+}
+
+/**
+ * The "Tipo" column distinguishes FII (Cotas) from FI-Infra (Fundo) and
+ * units from ordinary shares. It is the source of truth when present.
+ */
+function classifyAsset(
+  kind: PositionSheetKind,
+  tipo: string,
+  fallback: () => AssetType,
+): AssetType {
+  const label = normalizeLabel(tipo);
+  if (!label) return fallback();
+
+  switch (kind) {
+    case 'etf':
+      return 'etf';
+    case 'bdr':
+      return 'bdr';
+    case 'option':
+      return 'option';
+    case 'fund':
+      return label === 'fundo' ? 'fi-infra' : 'fii';
+    case 'equity':
+      return label.startsWith('un') ? 'unit' : 'stock';
+  }
+}
+
 export class B3PositionParser {
   private b3Parser = new B3Parser();
 
@@ -60,6 +109,7 @@ export class B3PositionParser {
       let colValue = -1;
       let colProd = -1;
       let colInst = -1;
+      let colTipo = -1;
 
       for (let i = 0; i < Math.min(rawRows.length, 5); i++) {
         const row = rawRows[i];
@@ -79,6 +129,7 @@ export class B3PositionParser {
           if (val.includes('valor atualizado')) colValue = c;
           if (val.includes('produto')) colProd = c;
           if (val.includes('instituição') || val.includes('instituicao')) colInst = c;
+          if (val === 'tipo') colTipo = c;
         }
 
         if (colTicker !== -1 && colQty !== -1) {
@@ -88,6 +139,8 @@ export class B3PositionParser {
       }
 
       if (headerRowIdx === -1) continue;
+
+      const kind = sheetKind(sheetName);
 
       for (let r = headerRowIdx + 1; r < rawRows.length; r++) {
         const row = rawRows[r];
@@ -119,7 +172,10 @@ export class B3PositionParser {
         const institution = colInst !== -1 ? String(row[colInst] || '').trim() : '';
 
         const cleanTicker = this.b3Parser.normalizeTicker(rawTicker);
-        const assetType = this.b3Parser.detectAssetType(cleanTicker);
+        const tipo = colTipo !== -1 ? String(row[colTipo] ?? '') : '';
+        const assetType = classifyAsset(kind, tipo, () =>
+          this.b3Parser.detectAssetType(cleanTicker),
+        );
 
         const existing = itemsMap.get(cleanTicker);
         if (existing) {

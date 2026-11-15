@@ -9,11 +9,11 @@ describe('B3PositionParser & ReconciliationService', () => {
   const parser = new B3PositionParser();
   const service = new ReconciliationService();
 
-  it('should parse actual B3 position spreadsheet with 58 items and correct types', () => {
+  it('should parse B3 position spreadsheet and classify assets from the sheet and Tipo column', () => {
     const buffer = createMockPositionsBuffer();
     const items = parser.parse(buffer);
 
-    expect(items.length).toBe(58);
+    expect(items.length).toBe(61);
 
     const irim = items.find((i) => i.ticker === 'IRIM11');
     expect(irim).toBeDefined();
@@ -29,6 +29,20 @@ describe('B3PositionParser & ReconciliationService', () => {
     expect(berk).toBeDefined();
     expect(berk?.assetType).toBe('bdr');
     expect(berk?.quantity).toBe(1);
+  });
+
+  it('should classify ETFs, units and stocks by the B3 Tipo column instead of ticker heuristics', () => {
+    const items = parser.parse(createMockPositionsBuffer());
+
+    // ETF sheet is authoritative: GOLD11 ends in 11 but is not a FII
+    expect(items.find((i) => i.ticker === 'GOLD11')?.assetType).toBe('etf');
+    expect(items.find((i) => i.ticker === 'BOVA11')?.assetType).toBe('etf');
+
+    // Tipo = UNIT in the Acoes sheet
+    expect(items.find((i) => i.ticker === 'ALUP11')?.assetType).toBe('unit');
+
+    // Plain stock
+    expect(items.find((i) => i.ticker === 'STK013')?.assetType).toBe('stock');
   });
 
   it('should detect worthless option when option is in app custody but 0 in B3', () => {

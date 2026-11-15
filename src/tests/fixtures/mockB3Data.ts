@@ -102,6 +102,23 @@ export function createMockPositionsBuffer(): Uint8Array {
       200,
     ]);
   }
+  // Unit (composição de ações) is identified by Tipo = UNIT, not by the ticker suffix
+  acoesRows.push([
+    'ALUP11 - ALUPAR INVESTIMENTO S/A',
+    'TEST CORRETORA',
+    '12345',
+    'ALUP11',
+    '00000000000100',
+    'BRALUPCDAM15',
+    'UNIT',
+    'ITAU',
+    6,
+    6,
+    '-',
+    '-',
+    33.4,
+    200.4,
+  ]);
   const wsAcoes = XLSX.utils.aoa_to_sheet(acoesRows);
   XLSX.utils.book_append_sheet(wb, wsAcoes, 'Acoes');
 
@@ -242,7 +259,7 @@ export function createMockPositionsBuffer(): Uint8Array {
       'CPTI11',
       '00000000000100',
       'BRCPTI',
-      'Cotas',
+      'Fundo',
       'ADMIN',
       6,
       6,
@@ -270,6 +287,60 @@ export function createMockPositionsBuffer(): Uint8Array {
   ];
   const wsFii = XLSX.utils.aoa_to_sheet(fiiRows);
   XLSX.utils.book_append_sheet(wb, wsFii, 'Fundo de Investimento');
+
+  // 4. ETFs (authoritative: a ticker ending in 11 can still be an ETF, e.g. GOLD11)
+  const etfRows: unknown[][] = [
+    [
+      'Produto',
+      'Instituição',
+      'Conta',
+      'Código de Negociação',
+      'CNPJ do Fundo',
+      'Código ISIN / Distribuição',
+      'Tipo',
+      'Administrador',
+      'Quantidade',
+      'Quantidade Disponível',
+      'Quantidade Indisponível',
+      'Motivo',
+      'Preço de Fechamento',
+      'Valor Atualizado',
+    ],
+    [
+      'GOLD11 - ETF DE OURO',
+      'TEST CORRETORA',
+      '12345',
+      'GOLD11',
+      '00000000000200',
+      'BRGOLD',
+      'ETF',
+      'ADMIN',
+      5,
+      5,
+      '-',
+      '-',
+      15.5,
+      77.5,
+    ],
+    [
+      'BOVA11 - ISHARES IBOVESPA',
+      'TEST CORRETORA',
+      '12345',
+      'BOVA11',
+      '00000000000200',
+      'BRBOVA',
+      'ETF',
+      'ADMIN',
+      3,
+      3,
+      '-',
+      '-',
+      120,
+      360,
+    ],
+  ];
+  const wsEtf = XLSX.utils.aoa_to_sheet(etfRows);
+  XLSX.utils.book_append_sheet(wb, wsEtf, 'ETF');
 
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 }
