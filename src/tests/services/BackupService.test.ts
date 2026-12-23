@@ -6,6 +6,7 @@ import { InMemoryMovementRepository } from '../../infrastructure/repositories/In
 import { InMemoryFundamentalRepository } from '../../infrastructure/repositories/InMemoryFundamentalRepository.ts';
 import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepository.ts';
 import { Operation } from '../../core/entities/Operation.ts';
+import { Movement } from '../../core/entities/Movement.ts';
 import { Asset, AssetType } from '../../core/entities/Asset.ts';
 import { ImportBatch } from '../../core/entities/ImportBatch.ts';
 import { DEFAULT_VALUATION_ASSUMPTIONS } from '../../core/entities/FundamentalTypes.ts';
@@ -186,5 +187,55 @@ describe('BackupService', () => {
     expect((await targetFundRepo.getGlobalAssumptions()).barsiTargetYield).toBe(0.08);
     const overrides = await targetFundRepo.getTickerOverrides();
     expect(overrides.find((o) => o.ticker === 'TAEE11')?.barsiTargetYield).toBe(0.09);
+  });
+
+  it('should export, restore, and validate movements atomically', async () => {
+    const opRepo = new InMemoryOperationRepository();
+    const assetRepo = new InMemoryAssetRepository();
+    const movRepo = new InMemoryMovementRepository();
+
+    await movRepo.save(
+      new Movement(
+        'mov-1',
+        new Date(2026, 7, 15),
+        'Dividendo',
+        'dividend',
+        'credit',
+        'PETR4',
+        'PETR4 - PETROBRAS',
+        100,
+        1.2,
+        120,
+        'ITAU',
+        'b1',
+      ),
+    );
+
+    const exporter = new BackupService(opRepo, assetRepo, movRepo);
+    const json = await exporter.exportBackup();
+
+    const targetMovRepo = new InMemoryMovementRepository();
+    const importer = new BackupService(
+      new InMemoryOperationRepository(),
+      new InMemoryAssetRepository(),
+      targetMovRepo,
+    );
+    const result = await importer.importBackup(json, 'overwrite');
+    expect(result.movementsRestored).toBe(1);
+
+    const restoredMovs = await targetMovRepo.getAll();
+    expect(restoredMovs[0].asset).toBe('PETR4');
+    expect(restoredMovs[0].totalValue).toBe(120);
+
+    const badMovBackup = JSON.stringify({
+      appName: 'MyWalletB3',
+      version: '1.1.0',
+      data: {
+        assets: [],
+        operations: [],
+        movements: [{ id: 'm1', date: 'bad-date', movementType: 'Dividendo', asset: 'PETR4' }],
+      },
+    });
+    await expect(importer.importBackup(badMovBackup)).rejects.toThrow('data de provento inválida');
   });
 });

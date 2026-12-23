@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import { IncomeReportGenerator } from '../../core/services/IncomeReportGenerator.ts';
 import { Operation } from '../../core/entities/Operation.ts';
+import { Movement } from '../../core/entities/Movement.ts';
 
 describe('IncomeReportGenerator', () => {
   const generator = new IncomeReportGenerator();
@@ -60,5 +61,93 @@ describe('IncomeReportGenerator', () => {
     expect(hglg?.currentYearCost).toBe(1500);
     expect(hglg?.previousYearCost).toBe(0); // bought in 2026
     expect(hglg?.description).toContain('10 cotas de HGLG11');
+  });
+
+  it('should generate IRPF exempt and exclusive tax income items for target year', () => {
+    const movements = [
+      new Movement(
+        'm1',
+        new Date(2026, 2, 10),
+        'Dividendo',
+        'dividend',
+        'credit',
+        'PETR4',
+        'PETR4',
+        100,
+        1.5,
+        150,
+        'ITAU',
+      ),
+      new Movement(
+        'm2',
+        new Date(2026, 4, 10),
+        'Rendimento',
+        'yield',
+        'credit',
+        'HGLG11',
+        'HGLG11',
+        10,
+        1.1,
+        11,
+        'XP',
+      ),
+      new Movement(
+        'm3',
+        new Date(2026, 6, 15),
+        'JCP',
+        'jcp',
+        'credit',
+        'ITUB4',
+        'ITUB4',
+        50,
+        0.8,
+        40,
+        'ITAU',
+      ),
+      new Movement(
+        'm4',
+        new Date(2025, 6, 15),
+        'Dividendo',
+        'dividend',
+        'credit',
+        'VALE3',
+        'VALE3',
+        50,
+        2,
+        100,
+        'ITAU',
+      ),
+      new Movement(
+        'm5',
+        new Date(2026, 6, 15),
+        'Bonificação em Ativos',
+        'bonus',
+        'credit',
+        'PETR4',
+        'PETR4',
+        100,
+        0,
+        0,
+        'ITAU',
+      ),
+    ];
+
+    const items = generator.generateTaxIncomeReport(movements, 2026);
+    expect(items.length).toBe(3);
+
+    const divItem = items.find((i) => i.ticker === 'PETR4');
+    expect(divItem?.type).toBe('exempt');
+    expect(divItem?.code).toBe('09');
+    expect(divItem?.totalValue).toBe(150);
+
+    const jcpItem = items.find((i) => i.ticker === 'ITUB4');
+    expect(jcpItem?.type).toBe('exclusive');
+    expect(jcpItem?.code).toBe('10');
+    expect(jcpItem?.totalValue).toBe(40);
+
+    const yieldItem = items.find((i) => i.ticker === 'HGLG11');
+    expect(yieldItem?.type).toBe('exempt');
+    expect(yieldItem?.code).toBe('26');
+    expect(yieldItem?.totalValue).toBe(11);
   });
 });

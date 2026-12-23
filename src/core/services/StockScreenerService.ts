@@ -185,58 +185,12 @@ export class StockScreenerService {
 
   private computeProfileScore(profile: InvestmentProfile, analysis: RankedStockAnalysis): number {
     switch (profile) {
-      case 'dividends': {
-        const barsiHits =
-          analysis.barsi.status === 'computed' && analysis.barsi.data.isAttractive ? 1 : 0;
-        const gordonHits =
-          analysis.gordon.status === 'computed' && analysis.gordon.data.isAttractive ? 1 : 0;
-        const besstBonus = analysis.isBesst ? 0.5 : 0;
-        const barsiUpside =
-          analysis.barsi.status === 'computed'
-            ? clampUpside(analysis.barsi.data.upsidePercent)
-            : -50;
-        const gordonUpside =
-          analysis.gordon.status === 'computed'
-            ? clampUpside(analysis.gordon.data.upsidePercent)
-            : -50;
-        return (barsiHits + gordonHits + besstBonus) * 1000 + (barsiUpside + gordonUpside) / 2;
-      }
-
-      case 'value': {
-        const grahamHits =
-          analysis.graham.status === 'computed' && analysis.graham.data.isAttractive ? 1 : 0;
-        const multHits =
-          analysis.relativeMultiples.status === 'computed' &&
-          analysis.relativeMultiples.data.isAttractive
-            ? 1
-            : 0;
-        const grahamUpside =
-          analysis.graham.status === 'computed'
-            ? clampUpside(analysis.graham.data.upsidePercent)
-            : -50;
-        const multDiscount =
-          analysis.relativeMultiples.status === 'computed'
-            ? clampUpside(analysis.relativeMultiples.data.averageDiscountPercent)
-            : -50;
-        return (grahamHits + multHits) * 1000 + (grahamUpside + multDiscount) / 2;
-      }
-
-      case 'growth': {
-        const pegHits =
-          analysis.peterLynch.status === 'computed' && analysis.peterLynch.data.isAttractive
-            ? 1
-            : 0;
-        const dcfHits =
-          analysis.dcf.status === 'computed' && analysis.dcf.data.isAttractive ? 1 : 0;
-        const pegScore =
-          analysis.peterLynch.status === 'computed'
-            ? clampUpside((1 - analysis.peterLynch.data.pegRatio) * 100)
-            : -100;
-        const dcfUpside =
-          analysis.dcf.status === 'computed' ? clampUpside(analysis.dcf.data.upsidePercent) : -100;
-        return (pegHits + dcfHits) * 1000 + (pegScore + dcfUpside) / 2;
-      }
-
+      case 'dividends':
+        return this.scoreDividendsProfile(analysis);
+      case 'value':
+        return this.scoreValueProfile(analysis);
+      case 'growth':
+        return this.scoreGrowthProfile(analysis);
       case 'all':
       default: {
         const avg =
@@ -246,6 +200,72 @@ export class StockScreenerService {
         return analysis.attractiveModelsCount * 1000 + analysis.applicableModelsCount * 10 + avg;
       }
     }
+  }
+
+  private scoreDividendsProfile(analysis: RankedStockAnalysis): number {
+    const barsi = this.extractOutcomeMetric(
+      analysis.barsi,
+      (d) => d.isAttractive,
+      (d) => clampUpside(d.upsidePercent),
+      -50,
+    );
+    const gordon = this.extractOutcomeMetric(
+      analysis.gordon,
+      (d) => d.isAttractive,
+      (d) => clampUpside(d.upsidePercent),
+      -50,
+    );
+    const besstBonus = analysis.isBesst ? 0.5 : 0;
+    return (barsi.hit + gordon.hit + besstBonus) * 1000 + (barsi.metric + gordon.metric) / 2;
+  }
+
+  private scoreValueProfile(analysis: RankedStockAnalysis): number {
+    const graham = this.extractOutcomeMetric(
+      analysis.graham,
+      (d) => d.isAttractive,
+      (d) => clampUpside(d.upsidePercent),
+      -50,
+    );
+    const mult = this.extractOutcomeMetric(
+      analysis.relativeMultiples,
+      (d) => d.isAttractive,
+      (d) => clampUpside(d.averageDiscountPercent),
+      -50,
+    );
+    return (graham.hit + mult.hit) * 1000 + (graham.metric + mult.metric) / 2;
+  }
+
+  private scoreGrowthProfile(analysis: RankedStockAnalysis): number {
+    const peg = this.extractOutcomeMetric(
+      analysis.peterLynch,
+      (d) => d.isAttractive,
+      (d) => clampUpside((1 - d.pegRatio) * 100),
+      -100,
+    );
+    const dcf = this.extractOutcomeMetric(
+      analysis.dcf,
+      (d) => d.isAttractive,
+      (d) => clampUpside(d.upsidePercent),
+      -100,
+    );
+    return (peg.hit + dcf.hit) * 1000 + (peg.metric + dcf.metric) / 2;
+  }
+
+  private extractOutcomeMetric<T>(
+    outcome: RankedStockAnalysis['graham'] extends infer _
+      ? { status: 'computed'; data: T } | { status: 'not_applicable' }
+      : never,
+    isHit: (data: T) => boolean,
+    getMetric: (data: T) => number,
+    fallback: number,
+  ): { hit: number; metric: number } {
+    if (outcome.status !== 'computed') {
+      return { hit: 0, metric: fallback };
+    }
+    return {
+      hit: isHit(outcome.data) ? 1 : 0,
+      metric: getMetric(outcome.data),
+    };
   }
 
   private matchesFilters(item: RankedStockAnalysis, filters: ScreenerFilterOptions): boolean {

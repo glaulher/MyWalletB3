@@ -232,4 +232,24 @@ describe('StockScreenerService', () => {
       expect(ranked[0].barsi.data.isAttractive).toBe(true);
     }
   });
+
+  it('should rank dividend and value stocks appropriately when profile changes', () => {
+    const screener = new StockScreenerService();
+    const divRanked = screener.analyzeAndRank(sampleStocks, [], DEFAULT_VALUATION_ASSUMPTIONS, [], {
+      ...DEFAULT_SCREENER_FILTERS,
+      profile: 'dividends',
+      pinPortfolioTop: false,
+    });
+    expect(divRanked[0].stock.ticker).toBe('EGIE3');
+
+    const valueRanked = screener.analyzeAndRank(
+      sampleStocks,
+      [],
+      DEFAULT_VALUATION_ASSUMPTIONS,
+      [],
+      { ...DEFAULT_SCREENER_FILTERS, profile: 'value', pinPortfolioTop: false },
+    );
+    expect(valueRanked[0].stock.ticker).toBe('EGIE3');
+    expect(valueRanked[valueRanked.length - 1].stock.ticker).toBe('MGLU3');
+  });
 });
