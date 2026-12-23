@@ -1,4 +1,18 @@
-export type AssetType = 'stock' | 'fii' | 'fi-infra' | 'bdr' | 'unit' | 'option' | 'etf';
+export const VALID_ASSET_TYPES = [
+  'stock',
+  'fii',
+  'fi-infra',
+  'bdr',
+  'unit',
+  'option',
+  'etf',
+] as const;
+
+export type AssetType = (typeof VALID_ASSET_TYPES)[number];
+
+export function isAssetType(value: unknown): value is AssetType {
+  return typeof value === 'string' && (VALID_ASSET_TYPES as readonly string[]).includes(value);
+}
 
 export class Asset {
   constructor(

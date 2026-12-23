@@ -2,8 +2,12 @@ import { BackupService } from '../../core/services/BackupService.ts';
 import { IOperationRepository } from '../../core/repositories/IOperationRepository.ts';
 import { IAssetRepository } from '../../core/repositories/IAssetRepository.ts';
 import { IMovementRepository } from '../../core/repositories/IMovementRepository.ts';
+import { IFundamentalRepository } from '../../core/repositories/IFundamentalRepository.ts';
+import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepository.ts';
 import { PersistentOperationRepository } from '../../infrastructure/repositories/PersistentOperationRepository.ts';
 import { PersistentAssetRepository } from '../../infrastructure/repositories/PersistentAssetRepository.ts';
+import { PersistentFundamentalRepository } from '../../infrastructure/repositories/PersistentFundamentalRepository.ts';
+import { LocalStorageDarfPaymentRepository } from '../../infrastructure/repositories/LocalStorageDarfPaymentRepository.ts';
 import { Button } from '../components/Button.ts';
 import { Banner } from '../components/Banner.ts';
 import { Icons } from '../components/Icons.ts';
@@ -22,12 +26,20 @@ export class BackupView {
     operationRepo: IOperationRepository = new PersistentOperationRepository(),
     assetRepo: IAssetRepository = new PersistentAssetRepository(),
     movementRepo?: IMovementRepository,
+    fundamentalRepo: IFundamentalRepository = new PersistentFundamentalRepository(),
+    darfPaymentRepo: IDarfPaymentRepository = new LocalStorageDarfPaymentRepository(),
   ) {
     this.container = container;
     this.onStateChange = onStateChange;
     this.operationRepo = operationRepo;
     this.movementRepo = movementRepo;
-    this.backupService = new BackupService(operationRepo, assetRepo, movementRepo);
+    this.backupService = new BackupService(
+      operationRepo,
+      assetRepo,
+      movementRepo,
+      fundamentalRepo,
+      darfPaymentRepo,
+    );
   }
 
   async render(): Promise<void> {

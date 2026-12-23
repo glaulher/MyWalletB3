@@ -2,9 +2,24 @@ import { describe, it, expect } from 'bun:test';
 import { BackupService } from '../../core/services/BackupService.ts';
 import { InMemoryOperationRepository } from '../../infrastructure/repositories/InMemoryOperationRepository.ts';
 import { InMemoryAssetRepository } from '../../infrastructure/repositories/InMemoryAssetRepository.ts';
+import { InMemoryMovementRepository } from '../../infrastructure/repositories/InMemoryMovementRepository.ts';
+import { InMemoryFundamentalRepository } from '../../infrastructure/repositories/InMemoryFundamentalRepository.ts';
+import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepository.ts';
 import { Operation } from '../../core/entities/Operation.ts';
-import { Asset } from '../../core/entities/Asset.ts';
+import { Asset, AssetType } from '../../core/entities/Asset.ts';
 import { ImportBatch } from '../../core/entities/ImportBatch.ts';
+import { DEFAULT_VALUATION_ASSUMPTIONS } from '../../core/entities/FundamentalTypes.ts';
+
+class InMemoryDarfPaymentRepository implements IDarfPaymentRepository {
+  private paid = new Set<string>();
+  async getPaidMonths(): Promise<Set<string>> {
+    return new Set(this.paid);
+  }
+  async setPaid(monthYear: string, paid: boolean): Promise<void> {
+    if (paid) this.paid.add(monthYear);
+    else this.paid.delete(monthYear);
+  }
+}
 
 describe('BackupService', () => {
   it('should export database to valid JSON string and restore cleanly', async () => {
@@ -84,5 +99,92 @@ describe('BackupService', () => {
     const existingOps = await opRepo.getAll();
     expect(existingOps.length).toBe(1);
     expect(existingOps[0].asset).toBe('VALE3');
+  });
+
+  it('should preserve all B3 asset types and reject invalid asset or operation types', async () => {
+    const allTypes: Array<{ ticker: string; type: AssetType }> = [
+      { ticker: 'PETR4', type: 'stock' },
+      { ticker: 'HGLG11', type: 'fii' },
+      { ticker: 'CPTI11', type: 'fi-infra' },
+      { ticker: 'AAPL34', type: 'bdr' },
+      { ticker: 'TAEE11', type: 'unit' },
+      { ticker: 'PETRA40', type: 'option' },
+      { ticker: 'BOVA11', type: 'etf' },
+    ];
+
+    const opRepo = new InMemoryOperationRepository();
+    const assetRepo = new InMemoryAssetRepository();
+    for (const item of allTypes) {
+      await assetRepo.save(new Asset(item.ticker, item.type, ''));
+    }
+
+    const service = new BackupService(opRepo, assetRepo);
+    const json = await service.exportBackup();
+
+    const targetAssetRepo = new InMemoryAssetRepository();
+    const targetService = new BackupService(new InMemoryOperationRepository(), targetAssetRepo);
+    await targetService.importBackup(json);
+
+    const restored = await targetAssetRepo.getAll();
+    for (const item of allTypes) {
+      expect(restored.find((a) => a.ticker === item.ticker)?.type).toBe(item.type);
+    }
+
+    const invalidAssetBackup = JSON.stringify({
+      appName: 'MyWalletB3',
+      version: '1.0.0',
+      data: { assets: [{ ticker: 'XYZ3', type: 'crypto' }], operations: [] },
+    });
+    await expect(targetService.importBackup(invalidAssetBackup)).rejects.toThrow(
+      'tipo de ativo inválido',
+    );
+
+    const invalidOpBackup = JSON.stringify({
+      appName: 'MyWalletB3',
+      version: '1.0.0',
+      data: {
+        assets: [{ ticker: 'PETR4', type: 'stock' }],
+        operations: [{ id: '1', date: '2026-01-01T00:00:00.000Z', asset: 'PETR4', type: 'short' }],
+      },
+    });
+    await expect(targetService.importBackup(invalidOpBackup)).rejects.toThrow(
+      'tipo de operação inválido',
+    );
+  });
+
+  it('should export and restore DARF payments and valuation settings when optional repos are provided', async () => {
+    const opRepo = new InMemoryOperationRepository();
+    const assetRepo = new InMemoryAssetRepository();
+    const movRepo = new InMemoryMovementRepository();
+    const fundRepo = new InMemoryFundamentalRepository();
+    const darfRepo = new InMemoryDarfPaymentRepository();
+
+    await darfRepo.setPaid('08/2026', true);
+    await fundRepo.saveGlobalAssumptions({
+      ...DEFAULT_VALUATION_ASSUMPTIONS,
+      barsiTargetYield: 0.08,
+    });
+    await fundRepo.saveTickerOverride({ ticker: 'TAEE11', barsiTargetYield: 0.09 });
+
+    const service = new BackupService(opRepo, assetRepo, movRepo, fundRepo, darfRepo);
+    const json = await service.exportBackup();
+
+    const targetFundRepo = new InMemoryFundamentalRepository();
+    const targetDarfRepo = new InMemoryDarfPaymentRepository();
+    await targetDarfRepo.setPaid('01/2025', true);
+
+    const targetService = new BackupService(
+      new InMemoryOperationRepository(),
+      new InMemoryAssetRepository(),
+      new InMemoryMovementRepository(),
+      targetFundRepo,
+      targetDarfRepo,
+    );
+    await targetService.importBackup(json, 'overwrite');
+
+    expect(Array.from(await targetDarfRepo.getPaidMonths())).toEqual(['08/2026']);
+    expect((await targetFundRepo.getGlobalAssumptions()).barsiTargetYield).toBe(0.08);
+    const overrides = await targetFundRepo.getTickerOverrides();
+    expect(overrides.find((o) => o.ticker === 'TAEE11')?.barsiTargetYield).toBe(0.09);
   });
 });

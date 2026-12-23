@@ -56,4 +56,22 @@ export default defineConfig(async () => ({
       },
     },
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-xlsx",
+              test: /node_modules[\\/]xlsx/,
+            },
+            {
+              name: "vendor-tauri",
+              test: /node_modules[\\/]@tauri-apps/,
+            },
+          ],
+        },
+      },
+    },
+  },
 }));
