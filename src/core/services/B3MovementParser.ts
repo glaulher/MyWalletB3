@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { Movement, MovementCategory, MovementDirection } from '../entities/Movement.ts';
 import { B3Parser } from './B3Parser.ts';
+import { parseBrazilianDate, parseBrazilianNumber, splitCsvRows } from './B3ParseUtils.ts';
 
 export class B3MovementParser {
   private b3Parser = new B3Parser();
@@ -44,13 +45,7 @@ export class B3MovementParser {
    * Parses CSV string
    */
   parseCsv(content: string): Movement[] {
-    const lines = content.split(/\r?\n/).filter((line) => line.trim().length > 0);
-    if (lines.length === 0) return [];
-    const delimiter = lines[0].includes(';') ? ';' : ',';
-    const rawRows = lines.map((line) =>
-      line.split(delimiter).map((cell) => cell.trim().replace(/^["']|["']$/g, '')),
-    );
-    return this.parseRows(rawRows);
+    return this.parseRows(splitCsvRows(content));
   }
 
   /**
@@ -124,7 +119,7 @@ export class B3MovementParser {
         continue;
       }
 
-      const date = this.parseDate(rawDate);
+      const date = parseBrazilianDate(rawDate, 'Data inválida na planilha de movimentação');
       const direction = this.parseDirection(row[colIndices.direction]);
       const rawProduct =
         colIndices.product !== -1 ? String(row[colIndices.product] || '').trim() : '';
@@ -132,9 +127,10 @@ export class B3MovementParser {
       const category = this.categorizeMovement(rawType);
       const institution =
         colIndices.institution !== -1 ? String(row[colIndices.institution] || '').trim() : '';
-      const quantity = colIndices.quantity !== -1 ? this.parseNumber(row[colIndices.quantity]) : 0;
-      const unitPrice = colIndices.price !== -1 ? this.parseNumber(row[colIndices.price]) : 0;
-      const totalValue = this.parseNumber(rawVal);
+      const quantity =
+        colIndices.quantity !== -1 ? parseBrazilianNumber(row[colIndices.quantity]) : 0;
+      const unitPrice = colIndices.price !== -1 ? parseBrazilianNumber(row[colIndices.price]) : 0;
+      const totalValue = parseBrazilianNumber(rawVal);
 
       const dateStr = date.toISOString().slice(0, 10).replace(/-/g, '');
       const assetClean = asset.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
@@ -301,75 +297,5 @@ export class B3MovementParser {
       return 'debit';
     }
     return 'credit';
-  }
-
-  private parseDate(val: unknown): Date {
-    if (val instanceof Date && !isNaN(val.getTime())) {
-      return val;
-    }
-
-    if (typeof val === 'number') {
-      // Excel serial date
-      const utcDays = Math.floor(val - 25569);
-      const utcValue = utcDays * 86400;
-      const dateInfo = new Date(utcValue * 1000);
-      return new Date(dateInfo.getFullYear(), dateInfo.getMonth(), dateInfo.getDate() + 1);
-    }
-
-    const str = String(val).trim();
-    if (str.includes('/')) {
-      const parts = str.split('/');
-      if (parts.length === 3) {
-        const day = parseInt(parts[0], 10);
-        const month = parseInt(parts[1], 10) - 1;
-        let year = parseInt(parts[2], 10);
-        if (year < 100) year += 2000;
-        return new Date(year, month, day);
-      }
-    }
-
-    if (str.includes('-')) {
-      const parts = str.split('-');
-      if (parts.length === 3) {
-        if (parts[0].length === 4) {
-          return new Date(
-            parseInt(parts[0], 10),
-            parseInt(parts[1], 10) - 1,
-            parseInt(parts[2], 10),
-          );
-        } else {
-          return new Date(
-            parseInt(parts[2], 10),
-            parseInt(parts[1], 10) - 1,
-            parseInt(parts[0], 10),
-          );
-        }
-      }
-    }
-
-    const d = new Date(str);
-    if (!isNaN(d.getTime())) return d;
-
-    throw new Error(`Data inválida na planilha de movimentação: "${val}"`);
-  }
-
-  private parseNumber(val: unknown): number {
-    if (typeof val === 'number') return isNaN(val) ? 0 : val;
-    let str = String(val || '').trim();
-    if (!str || str === '-') return 0;
-
-    const isNegative = str.includes('-') || str.startsWith('(');
-    str = str.replace(/[R$\s()]/gi, '').replace('-', '');
-
-    // Handle Brazilian format: 1.234,56 -> 1234.56
-    if (str.includes(',') && str.includes('.')) {
-      str = str.replace(/\./g, '').replace(',', '.');
-    } else if (str.includes(',')) {
-      str = str.replace(',', '.');
-    }
-
-    const num = parseFloat(str);
-    if (isNaN(num)) return 0;
-    return isNegative ? -num : num;
   }
 }

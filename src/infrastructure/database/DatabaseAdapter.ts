@@ -532,25 +532,7 @@ export class AppDatabase implements IDatabaseAdapter {
 
   async removeBatch(batchId: string): Promise<void> {
     await this.removeOperationsByBatchId(batchId);
-
-    if (this.isTauri && this.tauriDb) {
-      return AppDatabase.runWithWriteLock(async () => {
-        const db = this.tauriDb as {
-          execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
-        };
-        await db.execute('DELETE FROM batches WHERE id = $1', [batchId]);
-      });
-    }
-
-    if (this.idb) {
-      return new Promise((resolve, reject) => {
-        const tx = this.idb!.transaction('batches', 'readwrite');
-        const store = tx.objectStore('batches');
-        store.delete(batchId);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-    }
+    await this.removeById('batches', batchId);
   }
 
   async saveOperations(operations: Operation[]): Promise<void> {
@@ -704,75 +686,15 @@ export class AppDatabase implements IDatabaseAdapter {
   }
 
   async removeOperationsByBatchId(batchId: string): Promise<void> {
-    if (this.isTauri && this.tauriDb) {
-      return AppDatabase.runWithWriteLock(async () => {
-        const db = this.tauriDb as {
-          execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
-        };
-        await db.execute('DELETE FROM operations WHERE batch_id = $1', [batchId]);
-      });
-    }
-
-    if (this.idb) {
-      return new Promise((resolve, reject) => {
-        const tx = this.idb!.transaction('operations', 'readwrite');
-        const store = tx.objectStore('operations');
-        const req = store.getAll();
-        req.onsuccess = () => {
-          const ops = req.result as { id: string; batchId?: string }[];
-          for (const op of ops) {
-            if (op.batchId === batchId) {
-              store.delete(op.id);
-            }
-          }
-        };
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-    }
+    return this.removeByBatchId('operations', batchId);
   }
 
   async removeOperation(id: string): Promise<void> {
-    if (this.isTauri && this.tauriDb) {
-      return AppDatabase.runWithWriteLock(async () => {
-        const db = this.tauriDb as {
-          execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
-        };
-        await db.execute('DELETE FROM operations WHERE id = $1', [id]);
-      });
-    }
-
-    if (this.idb) {
-      return new Promise((resolve, reject) => {
-        const tx = this.idb!.transaction('operations', 'readwrite');
-        const store = tx.objectStore('operations');
-        store.delete(id);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-    }
+    return this.removeById('operations', id);
   }
 
   async removeOperations(ids: string[]): Promise<void> {
-    if (ids.length === 0) return;
-    if (this.isTauri && this.tauriDb) {
-      return AppDatabase.runWithWriteLock(async () => {
-        const db = this.tauriDb as {
-          execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
-        };
-        // Use batch DELETE with IN ($1, $2, ...) in chunks of 100
-        const CHUNK_SIZE = 100;
-        for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
-          const chunk = ids.slice(i, i + CHUNK_SIZE);
-          const placeholders = chunk.map((_, idx) => `$${idx + 1}`).join(', ');
-          await db.execute(`DELETE FROM operations WHERE id IN (${placeholders})`, chunk);
-        }
-      });
-    }
-
-    for (const id of ids) {
-      await this.removeOperation(id);
-    }
+    return this.removeByIds('operations', ids);
   }
 
   async saveMovements(movements: Movement[]): Promise<void> {
@@ -944,25 +866,37 @@ export class AppDatabase implements IDatabaseAdapter {
   }
 
   async removeMovementsByBatchId(batchId: string): Promise<void> {
+    return this.removeByBatchId('movements', batchId);
+  }
+
+  async removeMovement(id: string): Promise<void> {
+    return this.removeById('movements', id);
+  }
+
+  async removeMovements(ids: string[]): Promise<void> {
+    return this.removeByIds('movements', ids);
+  }
+
+  private async removeByBatchId(table: 'operations' | 'movements', batchId: string): Promise<void> {
     if (this.isTauri && this.tauriDb) {
       return AppDatabase.runWithWriteLock(async () => {
         const db = this.tauriDb as {
           execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
         };
-        await db.execute('DELETE FROM movements WHERE batch_id = $1', [batchId]);
+        await db.execute(`DELETE FROM ${table} WHERE batch_id = $1`, [batchId]);
       });
     }
 
     if (this.idb) {
       return new Promise((resolve, reject) => {
-        const tx = this.idb!.transaction('movements', 'readwrite');
-        const store = tx.objectStore('movements');
+        const tx = this.idb!.transaction(table, 'readwrite');
+        const store = tx.objectStore(table);
         const req = store.getAll();
         req.onsuccess = () => {
-          const movs = req.result as { id: string; batchId?: string }[];
-          for (const mov of movs) {
-            if (mov.batchId === batchId) {
-              store.delete(mov.id);
+          const items = req.result as { id: string; batchId?: string }[];
+          for (const item of items) {
+            if (item.batchId === batchId) {
+              store.delete(item.id);
             }
           }
         };
@@ -972,20 +906,23 @@ export class AppDatabase implements IDatabaseAdapter {
     }
   }
 
-  async removeMovement(id: string): Promise<void> {
+  private async removeById(
+    table: 'operations' | 'movements' | 'batches',
+    id: string,
+  ): Promise<void> {
     if (this.isTauri && this.tauriDb) {
       return AppDatabase.runWithWriteLock(async () => {
         const db = this.tauriDb as {
           execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
         };
-        await db.execute('DELETE FROM movements WHERE id = $1', [id]);
+        await db.execute(`DELETE FROM ${table} WHERE id = $1`, [id]);
       });
     }
 
     if (this.idb) {
       return new Promise((resolve, reject) => {
-        const tx = this.idb!.transaction('movements', 'readwrite');
-        const store = tx.objectStore('movements');
+        const tx = this.idb!.transaction(table, 'readwrite');
+        const store = tx.objectStore(table);
         store.delete(id);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
@@ -993,7 +930,7 @@ export class AppDatabase implements IDatabaseAdapter {
     }
   }
 
-  async removeMovements(ids: string[]): Promise<void> {
+  private async removeByIds(table: 'operations' | 'movements', ids: string[]): Promise<void> {
     if (ids.length === 0) return;
     if (this.isTauri && this.tauriDb) {
       return AppDatabase.runWithWriteLock(async () => {
@@ -1004,13 +941,13 @@ export class AppDatabase implements IDatabaseAdapter {
         for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
           const chunk = ids.slice(i, i + CHUNK_SIZE);
           const placeholders = chunk.map((_, idx) => `$${idx + 1}`).join(', ');
-          await db.execute(`DELETE FROM movements WHERE id IN (${placeholders})`, chunk);
+          await db.execute(`DELETE FROM ${table} WHERE id IN (${placeholders})`, chunk);
         }
       });
     }
 
     for (const id of ids) {
-      await this.removeMovement(id);
+      await this.removeById(table, id);
     }
   }
 

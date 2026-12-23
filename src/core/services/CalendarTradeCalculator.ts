@@ -83,50 +83,14 @@ export class CalendarCalculationResult {
   }
 
   getMonthSummary(year: number, month: number): CalendarPeriodSummary {
-    let totalBought = 0;
-    let boughtQty = 0;
-    let totalSold = 0;
-    let soldQty = 0;
-    let realizedProfit = 0;
-    let operationsCount = 0;
-    let daysWithOperations = 0;
-    let daysWithLoss = 0;
-    let daysWithProfit = 0;
-    let daysWithBuyOnly = 0;
-
-    for (const day of this.dailyMap.values()) {
-      if (day.year === year && day.month === month) {
-        if (day.operations.length > 0) {
-          daysWithOperations++;
-          totalBought += day.totalBought;
-          boughtQty += day.boughtQty;
-          totalSold += day.totalSold;
-          soldQty += day.soldQty;
-          realizedProfit += day.realizedProfit;
-          operationsCount += day.operations.length;
-
-          if (day.status === 'loss') daysWithLoss++;
-          else if (day.status === 'profit') daysWithProfit++;
-          else if (day.status === 'buy-only') daysWithBuyOnly++;
-        }
-      }
-    }
-
-    return {
-      totalBought: Math.round(totalBought * 100) / 100,
-      boughtQty,
-      totalSold: Math.round(totalSold * 100) / 100,
-      soldQty,
-      realizedProfit: Math.round(realizedProfit * 100) / 100,
-      operationsCount,
-      daysWithOperations,
-      daysWithLoss,
-      daysWithProfit,
-      daysWithBuyOnly,
-    };
+    return this.summarizeDays((day) => day.year === year && day.month === month);
   }
 
   getYearSummary(year: number): CalendarPeriodSummary {
+    return this.summarizeDays((day) => day.year === year);
+  }
+
+  private summarizeDays(predicate: (day: DailyTradeSummary) => boolean): CalendarPeriodSummary {
     let totalBought = 0;
     let boughtQty = 0;
     let totalSold = 0;
@@ -139,21 +103,19 @@ export class CalendarCalculationResult {
     let daysWithBuyOnly = 0;
 
     for (const day of this.dailyMap.values()) {
-      if (day.year === year) {
-        if (day.operations.length > 0) {
-          daysWithOperations++;
-          totalBought += day.totalBought;
-          boughtQty += day.boughtQty;
-          totalSold += day.totalSold;
-          soldQty += day.soldQty;
-          realizedProfit += day.realizedProfit;
-          operationsCount += day.operations.length;
+      if (!predicate(day) || day.operations.length === 0) continue;
 
-          if (day.status === 'loss') daysWithLoss++;
-          else if (day.status === 'profit') daysWithProfit++;
-          else if (day.status === 'buy-only') daysWithBuyOnly++;
-        }
-      }
+      daysWithOperations++;
+      totalBought += day.totalBought;
+      boughtQty += day.boughtQty;
+      totalSold += day.totalSold;
+      soldQty += day.soldQty;
+      realizedProfit += day.realizedProfit;
+      operationsCount += day.operations.length;
+
+      if (day.status === 'loss') daysWithLoss++;
+      else if (day.status === 'profit') daysWithProfit++;
+      else if (day.status === 'buy-only') daysWithBuyOnly++;
     }
 
     return {

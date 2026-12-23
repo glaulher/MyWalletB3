@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { Operation, OperationType } from '../entities/Operation.ts';
 import { AssetType } from '../entities/Asset.ts';
+import { parseBrazilianDate, parseBrazilianNumber, splitCsvRows } from './B3ParseUtils.ts';
 
 export interface RawParsedRow {
   date: Date;
@@ -74,12 +75,7 @@ export class B3Parser {
    * Parses CSV string
    */
   parseCsv(content: string): Operation[] {
-    const lines = content.split(/\r?\n/).filter((line) => line.trim().length > 0);
-    const delimiter = lines[0].includes(';') ? ';' : ',';
-    const rawRows = lines.map((line) =>
-      line.split(delimiter).map((cell) => cell.trim().replace(/^["']|["']$/g, '')),
-    );
-    return this.parseRows(rawRows);
+    return this.parseRows(splitCsvRows(content));
   }
 
   /**
@@ -234,17 +230,17 @@ export class B3Parser {
         continue;
       }
 
-      const date = this.parseDate(dateRaw);
+      const date = parseBrazilianDate(dateRaw, 'Unable to parse date');
       const type = this.parseOperationType(typeRaw);
       const rawTicker = String(assetRaw).trim();
       const market = marketRaw ? String(marketRaw).trim() : undefined;
       const normalizedTicker = this.normalizeTicker(rawTicker, market);
 
-      const quantity = this.parseNumber(qtyRaw);
-      const unitPrice = this.parseNumber(priceRaw);
+      const quantity = parseBrazilianNumber(qtyRaw);
+      const unitPrice = parseBrazilianNumber(priceRaw);
       const totalValue =
         valueRaw !== undefined && valueRaw !== ''
-          ? this.parseNumber(valueRaw)
+          ? parseBrazilianNumber(valueRaw)
           : quantity * unitPrice;
 
       // Calculate fees if totalValue differs from quantity * unitPrice
@@ -342,59 +338,6 @@ export class B3Parser {
     return indices;
   }
 
-  private parseDate(val: unknown): Date {
-    if (val instanceof Date && !isNaN(val.getTime())) {
-      return val;
-    }
-
-    if (typeof val === 'number') {
-      // Excel serial date to JS Date
-      // Excel base date is 1899-12-30
-      const utcDays = Math.floor(val - 25569);
-      const utcValue = utcDays * 86400;
-      const dateInfo = new Date(utcValue * 1000);
-      return new Date(dateInfo.getFullYear(), dateInfo.getMonth(), dateInfo.getDate() + 1);
-    }
-
-    const str = String(val).trim();
-    // Expected format: DD/MM/AAAA or DD/MM/YY or YYYY-MM-DD
-    if (str.includes('/')) {
-      const parts = str.split('/');
-      if (parts.length === 3) {
-        const day = parseInt(parts[0], 10);
-        const month = parseInt(parts[1], 10) - 1;
-        let year = parseInt(parts[2], 10);
-        if (year < 100) year += 2000;
-        return new Date(year, month, day);
-      }
-    }
-
-    if (str.includes('-')) {
-      const parts = str.split('-');
-      if (parts.length === 3) {
-        // Check if YYYY-MM-DD or DD-MM-YYYY
-        if (parts[0].length === 4) {
-          return new Date(
-            parseInt(parts[0], 10),
-            parseInt(parts[1], 10) - 1,
-            parseInt(parts[2], 10),
-          );
-        } else {
-          return new Date(
-            parseInt(parts[2], 10),
-            parseInt(parts[1], 10) - 1,
-            parseInt(parts[0], 10),
-          );
-        }
-      }
-    }
-
-    const d = new Date(str);
-    if (!isNaN(d.getTime())) return d;
-
-    throw new Error(`Unable to parse date: "${val}"`);
-  }
-
   private parseOperationType(val: unknown): OperationType {
     const str = String(val || '')
       .toLowerCase()
@@ -406,26 +349,6 @@ export class B3Parser {
       return 'sell';
     }
     return 'buy';
-  }
-
-  private parseNumber(val: unknown): number {
-    if (typeof val === 'number') return isNaN(val) ? 0 : val;
-    let str = String(val || '').trim();
-    if (!str || str === '-') return 0;
-
-    const isNegative = str.includes('-') || str.startsWith('(');
-    str = str.replace(/[R$\s()]/gi, '').replace('-', '');
-
-    // Handle Brazilian decimal format: 1.000,00 -> 1000.00
-    if (str.includes(',') && str.includes('.')) {
-      str = str.replace(/\./g, '').replace(',', '.');
-    } else if (str.includes(',')) {
-      str = str.replace(',', '.');
-    }
-
-    const num = parseFloat(str);
-    if (isNaN(num)) return 0;
-    return isNegative ? -num : num;
   }
 
   /**
