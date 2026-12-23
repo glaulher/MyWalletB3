@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Tauri-v2-blue?logo=tauri" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/Vite-6-646CFF?logo=vite" alt="Vite 6" />
+  <img src="https://img.shields.io/badge/Vite-8-646CFF?logo=vite" alt="Vite 8" />
   <img src="https://img.shields.io/badge/TypeScript-5.6-3178C6?logo=typescript" alt="TypeScript" />
   <img src="https://img.shields.io/badge/Package%20Manager-Bun-f472b6?logo=bun" alt="Bun" />
   <img src="https://img.shields.io/badge/Database-SQLite%20Local-003B57?logo=sqlite" alt="SQLite" />
@@ -25,7 +25,8 @@ O **MyWalletB3** é um aplicativo desktop completo para acompanhamento de invest
 
 ## 🚀 Principais Funcionalidades
 
-- 📈 **Gestão de Carteira Consolidada:** Posição atual de Ações, FIIs, FI-Infra, BDRs e Opções, com quantidade, Preço Médio (PM), valor investido e valor de mercado atualizado.
+- 📈 **Gestão de Carteira Consolidada:** Posição atual de Ações, Units, FIIs, FI-Infra, BDRs, ETFs e Opções, com quantidade, Preço Médio (PM), valor investido e valor de mercado atualizado.
+- 🧭 **Análise Fundamentalista & Valuation:** Painel com indicadores via Fundamentus/brapi.dev, classificação BESST e múltiplos modelos de preço justo (Graham, Barsi, Fluxo de Caixa Descontado, Gordon, Múltiplos Relativos e PEG Ratio).
 - ⚡ **Cotações ao Vivo da B3:** Cotações atualizadas em tempo real via Yahoo Finance e brapi.dev com estratégia inteligente de failover e tolerância a falhas.
 - 📊 **Gráficos Interativos de Alocação:** Visualização comparativa de valor investido vs. valor atual de mercado com rolagem horizontal e destaques por classe de ativo.
 - 🔄 **Compras e Vendas:** Acompanhamento de operações realizadas, apuração de lucro/prejuízo em vendas parciais ou totais e cálculo de preço médio de compra ponderado.
@@ -39,12 +40,12 @@ O **MyWalletB3** é um aplicativo desktop completo para acompanhamento de invest
   - Assistente de conversão/incorporação de tickers (ex: `IRDM11` → `IRIM11`).
   - Histórico de correções aplicadas com suporte a **Rollback (Desfazer)**.
 - 🧮 **Calculadora Fiscal & DARF:**
-  - Regra de isenção de R$ 20.000/mês para vendas de ações comuns.
-  - Alíquotas oficiais: 15% para Swing Trade, 20% para Day Trade, FIIs e Units.
-  - Compensação automática de prejuízos acumulados de meses anteriores.
-  - Resumo pronto para preenchimento de DARF mensal.
+  - Regra de isenção de R$ 20.000/mês na soma das vendas de ações e units.
+  - Alíquotas oficiais: 15% para Swing Trade (ações, units, BDRs, ETFs e opções), 20% para Day Trade e FIIs, e FI-Infra isento para pessoa física.
+  - Compensação automática de prejuízos acumulados dentro do mesmo grupo (Swing, Day Trade e FII).
+  - Controle visual de competências pagas e resumo pronto para preenchimento de DARF mensal.
 - 📋 **Informe IRPF Anual:** Dados consolidados em 31/12 para preenchimento fácil da ficha de **Bens e Direitos**, **Rendimentos Isentos** e **Rendimentos Sujeitos à Tributação Exclusiva**.
-- 💾 **Backup & Dados:** Exportação e restauração atômica do banco de dados em formato JSON com validação estrita de integridade.
+- 💾 **Backup & Dados:** Exportação e restauração atômica do banco de dados em formato JSON (incluindo carteira, proventos, premissas de valuation e DARFs pagos) com validação estrita de integridade.
 
 ---
 
@@ -73,8 +74,9 @@ O MyWalletB3 foi construído para ler os arquivos oficiais disponibilizados pela
 
 | Aba                  | Descrição                                                                                                                                                                                          |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Carteira**         | Posição consolidada por ativo, preço médio, cotação atual, patrimônio total e gráfico de alocação por ativo e categoria.                                                                           |
-| **Compras e Vendas** | Histórico consolidado de compras e vendas por ativo, preço médio de aquisição e apuração de resultados realizados.                                                                                 |
+| **Carteira**                 | Posição consolidada por ativo, preço médio, cotação atual, patrimônio total e gráfico de alocação por ativo e categoria.                                                                           |
+| **Análise Fundamentalista**  | Indicadores fundamentalistas, filtros por perfil (Dividendos, Valor, Crescimento), pilares BESST e avaliação de preço justo por múltiplos modelos.                                                 |
+| **Compras e Vendas**         | Histórico consolidado de compras e vendas por ativo, preço médio de aquisição e apuração de resultados realizados.                                                                                 |
 | **Proventos**        | Extrato completo de dividendos, JCP e rendimentos recebidos, com totais por tipo e agrupamento mensal.                                                                                             |
 | **Extrato**          | Histórico cronológico de todas as operações e movimentações importadas com paginação e busca por ticker.                                                                                           |
 | **Correções**        | Painel de auditoria que compara a custódia do app com a planilha de posição da B3, identifica desdobramentos, opções vencidas a pó, conversões de ticker e permite desfazer alterações (rollback). |
@@ -91,16 +93,16 @@ O projeto adota os princípios de **Clean Architecture**, garantindo que as regr
 ```
 src/
 ├── core/                # Regras de negócio puras (sem dependência de UI ou IO)
-│   ├── entities/        # Asset, Operation, Movement, ConsolidatedPosition, Darf
-│   ├── repositories/    # Interfaces (IOperationRepository, IAssetRepository, IMovementRepository)
-│   ├── services/        # Calculadoras fiscais, parsers B3, cotações ao vivo, reconciliação
+│   ├── entities/        # Asset, Operation, Movement, ConsolidatedPosition, Darf, FundamentalTypes
+│   ├── repositories/    # Interfaces (IOperationRepository, IAssetRepository, IMovementRepository, IFundamentalRepository, IDarfPaymentRepository)
+│   ├── services/        # Calculadoras fiscais, parsers B3, cotações ao vivo, reconciliação, valuation e backup
 │   └── controllers/     # DashboardController
-├── infrastructure/      # Adaptadores e banco de dados SQLite (@tauri-apps/plugin-sql)
+├── infrastructure/      # Adaptadores e banco de dados SQLite (@tauri-apps/plugin-sql), IndexedDB e localStorage
 ├── ui/                  # Interface pura com Vanilla TypeScript, CSS moderno e SVG
 │   ├── components/      # Botões, Cards, Gráficos SVG, Ícones e TabBar
 │   ├── utils/           # Sanitização XSS e utilitários
 │   └── views/           # Views das abas do painel
-└── tests/               # 85+ testes unitários cobrindo cálculos fiscais, parsers e regras de negócio
+└── tests/               # 140+ testes unitários cobrindo cálculos fiscais, parsers, valuation e repositórios
 ```
 
 ---
@@ -151,11 +153,14 @@ src/
 
 ## 🧪 Testes e Qualidade de Código
 
-O projeto conta com mais de 85 testes automatizados cobrindo regras críticas do mercado de capitais brasileiro:
+O projeto conta com mais de 140 testes automatizados cobrindo regras críticas do mercado de capitais brasileiro:
 
 ```bash
 # Executar todos os testes unitários
 bun test
+
+# Executar testes do backend Rust (Tauri)
+cd src-tauri && cargo test
 
 # Verificar tipos TypeScript
 bunx tsc --noEmit
