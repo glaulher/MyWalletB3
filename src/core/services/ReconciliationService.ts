@@ -116,240 +116,18 @@ export class ReconciliationService {
     b3Items.forEach((b) => b3Map.set(b.ticker.toUpperCase().trim(), b));
 
     const processedTickers = new Set<string>();
-    const results: ReconciliationItem[] = [];
-
-    // Pre-pass: Detect known or correlated ticker conversions/incorporations (e.g. IRDM11 -> IRIM11)
-    for (const [oldTicker, calc] of calcMap.entries()) {
-      if (calc.quantity <= 0) continue;
-      const b3Direct = b3Map.get(oldTicker);
-      if (b3Direct && b3Direct.quantity > 0) continue; // Not an abandoned ticker
-
-      // 1. Check known conversion table
-      const known = KNOWN_B3_CONVERSIONS[oldTicker];
-      let targetTicker: string | null = null;
-      let reason: string = '';
-
-      if (known && b3Map.has(known.targetTicker)) {
-        targetTicker = known.targetTicker;
-        reason = known.reason;
-      } else {
-        // 2. Heuristic check: look for an unmatched B3 item with same prefix (e.g. IRDM / IRIM)
-        for (const [candTicker, candB3] of b3Map.entries()) {
-          if (
-            candB3.quantity > 0 &&
-            (!calcMap.has(candTicker) || calcMap.get(candTicker)!.quantity === 0)
-          ) {
-            const prefixOld = oldTicker.substring(0, 3);
-            const prefixCand = candTicker.substring(0, 3);
-            if (prefixOld === prefixCand && prefixOld.length >= 2) {
-              targetTicker = candTicker;
-              reason = `Provável incorporação ou mudança de código de ${oldTicker} para ${candTicker}`;
-              break;
-            }
-          }
-        }
-      }
-
-      if (targetTicker && b3Map.has(targetTicker)) {
-        const targetB3 = b3Map.get(targetTicker)!;
-        processedTickers.add(oldTicker);
-        processedTickers.add(targetTicker);
-
-        results.push({
-          ticker: `${oldTicker} ➔ ${targetTicker}`,
-          oldTicker,
-          newTicker: targetTicker,
-          assetType: targetB3.assetType || calc.type || 'fii',
-          productName: targetB3.productName,
-          calculatedQty: calc.quantity,
-          b3Qty: targetB3.quantity,
-          diffQty: targetB3.quantity - calc.quantity,
-          closePrice: targetB3.closePrice,
-          calculatedAvgPrice: calc.averagePrice,
-          type: 'CONVERSION_SUSPECTED',
-          description: `${reason}. Histórico do app possui ${calc.quantity} cotas de ${oldTicker}, e a B3 registra ${targetB3.quantity} cotas de ${targetTicker}.`,
-          suggestedActionLabel: `Converter ${oldTicker} ➔ ${targetTicker} (${targetB3.quantity} un)`,
-          googleSearchQuery: `${oldTicker} ${targetTicker} fato relevante conversao incorporacao b3`,
-        });
-      }
-    }
+    const results = this.detectSuspectedConversions(calcMap, b3Map, processedTickers);
 
     const allTickers = new Set([...calcMap.keys(), ...b3Map.keys()]);
-
     for (const ticker of allTickers) {
       if (processedTickers.has(ticker)) continue;
-
-      const calc = calcMap.get(ticker);
-      const b3 = b3Map.get(ticker);
-
-      const calculatedQty = calc?.quantity || 0;
-      const calculatedAvgPrice = calc?.averagePrice || 0;
-      const b3Qty = b3?.quantity || 0;
-      const diffQty = b3Qty - calculatedQty;
-      const closePrice = b3?.closePrice || 0;
-      const assetType: AssetType = b3?.assetType || calc?.type || 'stock';
-      const productName = b3?.productName;
-
-      // Skip if asset is zero both in app and in B3 (already completely liquidated in the past)
-      if (calculatedQty === 0 && b3Qty === 0) {
-        continue;
-      }
-
-      // 1. Matched
-      if (calculatedQty === b3Qty) {
-        results.push({
-          ticker,
-          assetType,
-          productName,
-          calculatedQty,
-          b3Qty,
-          diffQty: 0,
-          closePrice,
-          calculatedAvgPrice,
-          type: 'MATCH',
-          description: 'Custódia 100% conciliada com a B3.',
-          suggestedActionLabel: 'Nenhuma ação necessária',
-        });
-        continue;
-      }
-
-      // 2. Option expired / worthless
-      if (assetType === 'option' && calculatedQty > 0 && b3Qty === 0) {
-        let purchaseDate: Date | undefined;
-        let expirationDate: Date | undefined;
-        let description = 'Opção expirou sem exercício (virou pó). Posição encerrada na B3.';
-
-        if (operations && operations.length > 0) {
-          const buyOps = operations
-            .filter((o) => o.asset.toUpperCase().trim() === ticker && o.type === 'buy')
-            .sort((a, b) => a.date.getTime() - b.date.getTime());
-          if (buyOps.length > 0) {
-            purchaseDate = buyOps[0].date;
-            expirationDate = this.calculateOptionExpirationDate(ticker, purchaseDate);
-            const buyDay = String(purchaseDate.getDate()).padStart(2, '0');
-            const buyMonth = String(purchaseDate.getMonth() + 1).padStart(2, '0');
-            const buyYear = purchaseDate.getFullYear();
-            const expDay = String(expirationDate.getDate()).padStart(2, '0');
-            const expMonth = String(expirationDate.getMonth() + 1).padStart(2, '0');
-            const expYear = expirationDate.getFullYear();
-            description = `Comprada em ${buyDay}/${buyMonth}/${buyYear}. Vencimento B3 detectado: ${expDay}/${expMonth}/${expYear} (3ª sexta-feira). Opção virou pó.`;
-          }
-        }
-
-        results.push({
-          ticker,
-          assetType,
-          productName,
-          calculatedQty,
-          b3Qty,
-          diffQty,
-          closePrice,
-          calculatedAvgPrice,
-          type: 'OPTION_WORTHLESS',
-          description,
-          suggestedActionLabel: 'Baixar por Expiração (Virou Pó) a R$ 0,00',
-          purchaseDate,
-          expirationDate,
-          googleSearchQuery: `${ticker} vencimento opcao exercicio b3`,
-        });
-        continue;
-      }
-
-      // 3. Suspected Split (b3Qty is integer multiple of calculatedQty)
-      if (calculatedQty > 0 && b3Qty > calculatedQty && b3Qty % calculatedQty === 0) {
-        const ratio = Math.round(b3Qty / calculatedQty);
-        results.push({
-          ticker,
-          assetType,
-          productName,
-          calculatedQty,
-          b3Qty,
-          diffQty,
-          closePrice,
-          calculatedAvgPrice,
-          type: 'SPLIT_SUSPECTED',
-          ratio,
-          description: `Provável desdobramento de 1 para ${ratio} (B3 possui ${ratio}x a quantidade calculada).`,
-          suggestedActionLabel: `Aplicar Desdobramento (Split 1:${ratio})`,
-          googleSearchQuery: `${ticker} desdobramento split fato relevante b3`,
-        });
-        continue;
-      }
-
-      // 4. Suspected Reverse Split (calculatedQty is integer multiple of b3Qty)
-      if (calculatedQty > 0 && b3Qty > 0 && calculatedQty > b3Qty && calculatedQty % b3Qty === 0) {
-        const ratio = Math.round(calculatedQty / b3Qty);
-        results.push({
-          ticker,
-          assetType,
-          productName,
-          calculatedQty,
-          b3Qty,
-          diffQty,
-          closePrice,
-          calculatedAvgPrice,
-          type: 'REVERSE_SPLIT_SUSPECTED',
-          ratio,
-          description: `Provável grupamento de ${ratio} para 1 (B3 possui 1/${ratio} da quantidade calculada).`,
-          suggestedActionLabel: `Aplicar Grupamento (${ratio}:1)`,
-          googleSearchQuery: `${ticker} grupamento reverse split fato relevante b3`,
-        });
-        continue;
-      }
-
-      // 5. Missing in App (present in B3, no ops in app)
-      if (calculatedQty === 0 && b3Qty > 0) {
-        results.push({
-          ticker,
-          assetType,
-          productName,
-          calculatedQty: 0,
-          b3Qty,
-          diffQty,
-          closePrice,
-          calculatedAvgPrice: 0,
-          type: 'MISSING_IN_APP',
-          description: `Ativo com ${b3Qty} cota(s) na B3 sem movimentações registradas no aplicativo.`,
-          suggestedActionLabel: `Importar Posição B3 (${b3Qty} cotas a R$ ${closePrice.toFixed(2)})`,
-          googleSearchQuery: `${ticker} incorporacao bonificacao subscricao fato relevante b3`,
-        });
-        continue;
-      }
-
-      // 6. Excess in App (calculatedQty > b3Qty)
-      if (calculatedQty > b3Qty) {
-        results.push({
-          ticker,
-          assetType,
-          productName,
-          calculatedQty,
-          b3Qty,
-          diffQty,
-          closePrice,
-          calculatedAvgPrice,
-          type: 'EXCESS_IN_APP',
-          description: `Custódia no aplicativo (${calculatedQty}) é maior que a oficial da B3 (${b3Qty}). Venda ou evento corporativo pendente.`,
-          suggestedActionLabel: `Ajustar Saída (${Math.abs(diffQty)} un a R$ ${closePrice.toFixed(2)})`,
-          googleSearchQuery: `${ticker} incorporacao liquidacao amortizacao fato relevante b3`,
-        });
-        continue;
-      }
-
-      // 7. Deficit in App (b3Qty > calculatedQty)
-      results.push({
+      const item = this.classifyTickerDiscrepancy(
         ticker,
-        assetType,
-        productName,
-        calculatedQty,
-        b3Qty,
-        diffQty,
-        closePrice,
-        calculatedAvgPrice,
-        type: 'DEFICIT_IN_APP',
-        description: `Custódia no aplicativo (${calculatedQty}) é menor que a oficial da B3 (${b3Qty}). Compra, bonificação ou subscrição pendente.`,
-        suggestedActionLabel: `Ajustar Entrada (${diffQty} un a R$ ${closePrice.toFixed(2)})`,
-        googleSearchQuery: `${ticker} subscricao bonificacao split fato relevante b3`,
-      });
+        calcMap.get(ticker),
+        b3Map.get(ticker),
+        operations,
+      );
+      if (item) results.push(item);
     }
 
     // Sort: Discrepancies first, matches last; then by ticker
@@ -358,6 +136,199 @@ export class ReconciliationService {
       if (a.type !== 'MATCH' && b.type === 'MATCH') return -1;
       return a.ticker.localeCompare(b.ticker);
     });
+  }
+
+  private detectSuspectedConversions(
+    calcMap: Map<string, ConsolidatedPosition>,
+    b3Map: Map<string, B3PositionItem>,
+    processedTickers: Set<string>,
+  ): ReconciliationItem[] {
+    const conversions: ReconciliationItem[] = [];
+
+    for (const [oldTicker, calc] of calcMap.entries()) {
+      if (calc.quantity <= 0) continue;
+      const b3Direct = b3Map.get(oldTicker);
+      if (b3Direct && b3Direct.quantity > 0) continue;
+
+      const target = this.findConversionTarget(oldTicker, calcMap, b3Map);
+      if (!target) continue;
+
+      const targetB3 = b3Map.get(target.ticker);
+      if (!targetB3) continue;
+
+      processedTickers.add(oldTicker);
+      processedTickers.add(target.ticker);
+
+      conversions.push({
+        ticker: `${oldTicker} ➔ ${target.ticker}`,
+        oldTicker,
+        newTicker: target.ticker,
+        assetType: targetB3.assetType || calc.type || 'fii',
+        productName: targetB3.productName,
+        calculatedQty: calc.quantity,
+        b3Qty: targetB3.quantity,
+        diffQty: targetB3.quantity - calc.quantity,
+        closePrice: targetB3.closePrice,
+        calculatedAvgPrice: calc.averagePrice,
+        type: 'CONVERSION_SUSPECTED',
+        description: `${target.reason}. Histórico do app possui ${calc.quantity} cotas de ${oldTicker}, e a B3 registra ${targetB3.quantity} cotas de ${target.ticker}.`,
+        suggestedActionLabel: `Converter ${oldTicker} ➔ ${target.ticker} (${targetB3.quantity} un)`,
+        googleSearchQuery: `${oldTicker} ${target.ticker} fato relevante conversao incorporacao b3`,
+      });
+    }
+
+    return conversions;
+  }
+
+  private findConversionTarget(
+    oldTicker: string,
+    calcMap: Map<string, ConsolidatedPosition>,
+    b3Map: Map<string, B3PositionItem>,
+  ): { ticker: string; reason: string } | null {
+    const known = KNOWN_B3_CONVERSIONS[oldTicker];
+    if (known && b3Map.has(known.targetTicker)) {
+      return { ticker: known.targetTicker, reason: known.reason };
+    }
+
+    const prefixOld = oldTicker.substring(0, 3);
+    if (prefixOld.length < 2) return null;
+
+    for (const [candTicker, candB3] of b3Map.entries()) {
+      const calcCandQty = calcMap.get(candTicker)?.quantity ?? 0;
+      if (candB3.quantity > 0 && calcCandQty === 0 && candTicker.substring(0, 3) === prefixOld) {
+        return {
+          ticker: candTicker,
+          reason: `Provável incorporação ou mudança de código de ${oldTicker} para ${candTicker}`,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  private classifyTickerDiscrepancy(
+    ticker: string,
+    calc: ConsolidatedPosition | undefined,
+    b3: B3PositionItem | undefined,
+    operations?: Operation[],
+  ): ReconciliationItem | null {
+    const calculatedQty = calc?.quantity || 0;
+    const calculatedAvgPrice = calc?.averagePrice || 0;
+    const b3Qty = b3?.quantity || 0;
+    if (calculatedQty === 0 && b3Qty === 0) return null;
+
+    const diffQty = b3Qty - calculatedQty;
+    const closePrice = b3?.closePrice || 0;
+    const assetType: AssetType = b3?.assetType || calc?.type || 'stock';
+    const base = {
+      ticker,
+      assetType,
+      productName: b3?.productName,
+      calculatedQty,
+      b3Qty,
+      diffQty,
+      closePrice,
+      calculatedAvgPrice,
+    };
+
+    if (calculatedQty === b3Qty) {
+      return {
+        ...base,
+        diffQty: 0,
+        type: 'MATCH',
+        description: 'Custódia 100% conciliada com a B3.',
+        suggestedActionLabel: 'Nenhuma ação necessária',
+      };
+    }
+
+    if (assetType === 'option' && calculatedQty > 0 && b3Qty === 0) {
+      return this.buildWorthlessOptionItem(base, operations);
+    }
+
+    if (calculatedQty > 0 && b3Qty > calculatedQty && b3Qty % calculatedQty === 0) {
+      const ratio = Math.round(b3Qty / calculatedQty);
+      return {
+        ...base,
+        type: 'SPLIT_SUSPECTED',
+        ratio,
+        description: `Provável desdobramento de 1 para ${ratio} (B3 possui ${ratio}x a quantidade calculada).`,
+        suggestedActionLabel: `Aplicar Desdobramento (Split 1:${ratio})`,
+        googleSearchQuery: `${ticker} desdobramento split fato relevante b3`,
+      };
+    }
+
+    if (calculatedQty > 0 && b3Qty > 0 && calculatedQty > b3Qty && calculatedQty % b3Qty === 0) {
+      const ratio = Math.round(calculatedQty / b3Qty);
+      return {
+        ...base,
+        type: 'REVERSE_SPLIT_SUSPECTED',
+        ratio,
+        description: `Provável grupamento de ${ratio} para 1 (B3 possui 1/${ratio} da quantidade calculada).`,
+        suggestedActionLabel: `Aplicar Grupamento (${ratio}:1)`,
+        googleSearchQuery: `${ticker} grupamento reverse split fato relevante b3`,
+      };
+    }
+
+    if (calculatedQty === 0 && b3Qty > 0) {
+      return {
+        ...base,
+        calculatedQty: 0,
+        calculatedAvgPrice: 0,
+        type: 'MISSING_IN_APP',
+        description: `Ativo com ${b3Qty} cota(s) na B3 sem movimentações registradas no aplicativo.`,
+        suggestedActionLabel: `Importar Posição B3 (${b3Qty} cotas a R$ ${closePrice.toFixed(2)})`,
+        googleSearchQuery: `${ticker} incorporacao bonificacao subscricao fato relevante b3`,
+      };
+    }
+
+    if (calculatedQty > b3Qty) {
+      return {
+        ...base,
+        type: 'EXCESS_IN_APP',
+        description: `Custódia no aplicativo (${calculatedQty}) é maior que a oficial da B3 (${b3Qty}). Venda ou evento corporativo pendente.`,
+        suggestedActionLabel: `Ajustar Saída (${Math.abs(diffQty)} un a R$ ${closePrice.toFixed(2)})`,
+        googleSearchQuery: `${ticker} incorporacao liquidacao amortizacao fato relevante b3`,
+      };
+    }
+
+    return {
+      ...base,
+      type: 'DEFICIT_IN_APP',
+      description: `Custódia no aplicativo (${calculatedQty}) é menor que a oficial da B3 (${b3Qty}). Compra, bonificação ou subscrição pendente.`,
+      suggestedActionLabel: `Ajustar Entrada (${diffQty} un a R$ ${closePrice.toFixed(2)})`,
+      googleSearchQuery: `${ticker} subscricao bonificacao split fato relevante b3`,
+    };
+  }
+
+  private buildWorthlessOptionItem(
+    base: Omit<ReconciliationItem, 'type' | 'description' | 'suggestedActionLabel'>,
+    operations?: Operation[],
+  ): ReconciliationItem {
+    let purchaseDate: Date | undefined;
+    let expirationDate: Date | undefined;
+    let description = 'Opção expirou sem exercício (virou pó). Posição encerrada na B3.';
+
+    const buyOps = (operations ?? [])
+      .filter((o) => o.asset.toUpperCase().trim() === base.ticker && o.type === 'buy')
+      .sort((a, b) => a.date.getTime() - b.date.getTime());
+
+    if (buyOps.length > 0) {
+      purchaseDate = buyOps[0].date;
+      expirationDate = this.calculateOptionExpirationDate(base.ticker, purchaseDate);
+      const formatBr = (d: Date) =>
+        `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+      description = `Comprada em ${formatBr(purchaseDate)}. Vencimento B3 detectado: ${formatBr(expirationDate)} (3ª sexta-feira). Opção virou pó.`;
+    }
+
+    return {
+      ...base,
+      type: 'OPTION_WORTHLESS',
+      description,
+      suggestedActionLabel: 'Baixar por Expiração (Virou Pó) a R$ 0,00',
+      purchaseDate,
+      expirationDate,
+      googleSearchQuery: `${base.ticker} vencimento opcao exercicio b3`,
+    };
   }
 
   /**
@@ -492,20 +463,36 @@ export class ReconciliationService {
    * Groups paired conversions, splits, worthlessness and adjustments from newest to oldest.
    */
   findCorrections(operations: Operation[]): CorrectionRecord[] {
-    const records: CorrectionRecord[] = [];
     const processedOpIds = new Set<string>();
+    const records: CorrectionRecord[] = [
+      ...this.collectBatchCorrectionRecords(operations, processedOpIds),
+      ...this.collectLegacyConversionRecords(operations, processedOpIds),
+      ...this.collectLegacySingleOpRecords(operations, processedOpIds),
+    ];
 
-    // 1. Group operations by batchId if batchId starts with 'corr_'
+    return records.sort((a, b) => {
+      const getTs = (rec: CorrectionRecord) => {
+        const match = rec.id.match(/\d{10,}/);
+        return match ? parseInt(match[0], 10) : rec.date.getTime();
+      };
+      return getTs(b) - getTs(a);
+    });
+  }
+
+  private collectBatchCorrectionRecords(
+    operations: Operation[],
+    processedOpIds: Set<string>,
+  ): CorrectionRecord[] {
     const corrBatchMap = new Map<string, Operation[]>();
     for (const op of operations) {
-      if (op.batchId && op.batchId.startsWith('corr_')) {
-        const list = corrBatchMap.get(op.batchId) || [];
-        list.push(op);
-        corrBatchMap.set(op.batchId, list);
-        processedOpIds.add(op.id);
-      }
+      if (!op.batchId?.startsWith('corr_')) continue;
+      const list = corrBatchMap.get(op.batchId) || [];
+      list.push(op);
+      corrBatchMap.set(op.batchId, list);
+      processedOpIds.add(op.id);
     }
 
+    const records: CorrectionRecord[] = [];
     for (const [batchId, ops] of corrBatchMap.entries()) {
       if (ops.length === 0) continue;
       const firstOp = ops[0];
@@ -524,46 +511,33 @@ export class ReconciliationService {
           date: firstOp.date,
           operationCount: ops.length,
         });
-      } else if (batchId.startsWith('corr_exp_')) {
-        records.push({
-          id: batchId,
-          batchId,
-          operationIds: ops.map((o) => o.id),
-          ticker: firstOp.asset,
-          type: 'worthless',
-          title: `Opção Virou Pó: ${firstOp.asset}`,
-          description: `Baixa por expiração de ${firstOp.quantity} un a R$ 0,00`,
-          date: firstOp.date,
-          operationCount: ops.length,
-        });
-      } else if (batchId.startsWith('corr_split_')) {
-        records.push({
-          id: batchId,
-          batchId,
-          operationIds: ops.map((o) => o.id),
-          ticker: firstOp.asset,
-          type: 'split',
-          title: `Desdobramento (Split): ${firstOp.asset}`,
-          description: `Acréscimo de ${firstOp.quantity} cotas a R$ 0,00`,
-          date: firstOp.date,
-          operationCount: ops.length,
-        });
-      } else {
-        records.push({
-          id: batchId,
-          batchId,
-          operationIds: ops.map((o) => o.id),
-          ticker: firstOp.asset,
-          type: 'adjustment',
-          title: `${firstOp.institution || 'Ajuste B3'}: ${firstOp.asset}`,
-          description: `${firstOp.type === 'buy' ? 'Entrada' : 'Saída'} de ${firstOp.quantity} cotas (${firstOp.institution || 'Ajuste'})`,
-          date: firstOp.date,
-          operationCount: ops.length,
-        });
+        continue;
       }
+
+      const category: 'worthless' | 'split' | 'adjustment' = batchId.startsWith('corr_exp_')
+        ? 'worthless'
+        : batchId.startsWith('corr_split_')
+          ? 'split'
+          : 'adjustment';
+      records.push(
+        this.buildSingleCorrectionRecord(
+          batchId,
+          category,
+          firstOp,
+          ops.map((o) => o.id),
+          batchId,
+        ),
+      );
     }
 
-    // 2. Identify legacy correction operations without corr_ batchId
+    return records;
+  }
+
+  private collectLegacyConversionRecords(
+    operations: Operation[],
+    processedOpIds: Set<string>,
+  ): CorrectionRecord[] {
+    const records: CorrectionRecord[] = [];
     const legacyConvSells = operations.filter(
       (o) => !processedOpIds.has(o.id) && o.id.startsWith('conv-sell-'),
     );
@@ -574,10 +548,10 @@ export class ReconciliationService {
     for (const sell of legacyConvSells) {
       processedOpIds.add(sell.id);
       const sellTs = sell.id.split('-')[2];
-      const matchBuy = legacyConvBuys.find(
-        (b) => !processedOpIds.has(b.id) && sellTs && b.id.includes(sellTs),
-      );
-      const buy = matchBuy || legacyConvBuys.find((b) => !processedOpIds.has(b.id));
+      const buy =
+        legacyConvBuys.find((b) => !processedOpIds.has(b.id) && sellTs && b.id.includes(sellTs)) ||
+        legacyConvBuys.find((b) => !processedOpIds.has(b.id));
+
       if (buy) {
         processedOpIds.add(buy.id);
         records.push({
@@ -619,65 +593,75 @@ export class ReconciliationService {
       });
     }
 
-    // Legacy exp_, split_, adj_
+    return records;
+  }
+
+  private collectLegacySingleOpRecords(
+    operations: Operation[],
+    processedOpIds: Set<string>,
+  ): CorrectionRecord[] {
+    const records: CorrectionRecord[] = [];
     for (const op of operations) {
       if (processedOpIds.has(op.id)) continue;
-      const isExp = op.id.startsWith('exp_') || op.institution?.includes('Virou Pó');
-      const isSplit = op.id.startsWith('split_') || op.institution?.includes('Desdobramento');
-      const isAdj =
-        op.id.startsWith('adj_') ||
-        op.institution?.includes('Conciliação') ||
-        op.institution?.includes('Grupamento') ||
-        op.institution?.includes('Subscrição') ||
-        op.institution?.includes('Bonificação');
-
-      if (isExp) {
-        processedOpIds.add(op.id);
-        records.push({
-          id: op.id,
-          operationIds: [op.id],
-          ticker: op.asset,
-          type: 'worthless',
-          title: `Opção Virou Pó: ${op.asset}`,
-          description: `Baixa por expiração de ${op.quantity} un a R$ 0,00`,
-          date: op.date,
-          operationCount: 1,
-        });
-      } else if (isSplit) {
-        processedOpIds.add(op.id);
-        records.push({
-          id: op.id,
-          operationIds: [op.id],
-          ticker: op.asset,
-          type: 'split',
-          title: `Desdobramento (Split): ${op.asset}`,
-          description: `Acréscimo de ${op.quantity} cotas a R$ 0,00`,
-          date: op.date,
-          operationCount: 1,
-        });
-      } else if (isAdj) {
-        processedOpIds.add(op.id);
-        records.push({
-          id: op.id,
-          operationIds: [op.id],
-          ticker: op.asset,
-          type: 'adjustment',
-          title: `${op.institution || 'Ajuste B3'}: ${op.asset}`,
-          description: `${op.type === 'buy' ? 'Entrada' : 'Saída'} de ${op.quantity} cotas (${op.institution || 'Ajuste'})`,
-          date: op.date,
-          operationCount: 1,
-        });
-      }
+      const category = this.detectLegacyOpCategory(op);
+      if (!category) continue;
+      processedOpIds.add(op.id);
+      records.push(this.buildSingleCorrectionRecord(op.id, category, op, [op.id]));
     }
+    return records;
+  }
 
-    // Sort by id timestamp (extracting digits) or date descending
-    return records.sort((a, b) => {
-      const getTs = (rec: CorrectionRecord) => {
-        const match = rec.id.match(/\d{10,}/);
-        return match ? parseInt(match[0], 10) : rec.date.getTime();
+  private detectLegacyOpCategory(op: Operation): 'worthless' | 'split' | 'adjustment' | null {
+    if (op.id.startsWith('exp_') || op.institution?.includes('Virou Pó')) return 'worthless';
+    if (op.id.startsWith('split_') || op.institution?.includes('Desdobramento')) return 'split';
+    if (
+      op.id.startsWith('adj_') ||
+      op.institution?.includes('Conciliação') ||
+      op.institution?.includes('Grupamento') ||
+      op.institution?.includes('Subscrição') ||
+      op.institution?.includes('Bonificação')
+    ) {
+      return 'adjustment';
+    }
+    return null;
+  }
+
+  private buildSingleCorrectionRecord(
+    id: string,
+    category: 'worthless' | 'split' | 'adjustment',
+    op: Operation,
+    operationIds: string[],
+    batchId?: string,
+  ): CorrectionRecord {
+    const base = {
+      id,
+      ...(batchId ? { batchId } : {}),
+      operationIds,
+      ticker: op.asset,
+      type: category,
+      date: op.date,
+      operationCount: operationIds.length,
+    };
+
+    if (category === 'worthless') {
+      return {
+        ...base,
+        title: `Opção Virou Pó: ${op.asset}`,
+        description: `Baixa por expiração de ${op.quantity} un a R$ 0,00`,
       };
-      return getTs(b) - getTs(a);
-    });
+    }
+    if (category === 'split') {
+      return {
+        ...base,
+        title: `Desdobramento (Split): ${op.asset}`,
+        description: `Acréscimo de ${op.quantity} cotas a R$ 0,00`,
+      };
+    }
+    return {
+      ...base,
+      title: `${op.institution || 'Ajuste B3'}: ${op.asset}`,
+      description: `${op.type === 'buy' ? 'Entrada' : 'Saída'} de ${op.quantity} cotas (${op.institution || 'Ajuste'})`,
+    };
   }
 
   /**
