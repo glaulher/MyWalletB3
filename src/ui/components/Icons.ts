@@ -45,6 +45,7 @@ export type IconName =
   | 'plusCircle'
   | 'layers'
   | 'edit'
+  | 'compass'
   | 'appLogo';
 
 export class Icons {
@@ -355,6 +356,14 @@ export class Icons {
   static edit(size: number = 18, className: string = ''): string {
     return this.wrap(
       `<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>`,
+      size,
+      className,
+    );
+  }
+
+  static compass(size: number = 18, className: string = ''): string {
+    return this.wrap(
+      `<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>`,
       size,
       className,
     );

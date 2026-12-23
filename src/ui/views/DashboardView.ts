@@ -15,6 +15,7 @@ import { CorrectionsView } from './CorrectionsView.ts';
 import { DarfView } from './DarfView.ts';
 import { IncomeReportView } from './IncomeReportView.ts';
 import { BackupView } from './BackupView.ts';
+import { FundamentalsView } from './FundamentalsView.ts';
 import { PersistentOperationRepository } from '../../infrastructure/repositories/PersistentOperationRepository.ts';
 import { PersistentAssetRepository } from '../../infrastructure/repositories/PersistentAssetRepository.ts';
 import { PersistentMovementRepository } from '../../infrastructure/repositories/PersistentMovementRepository.ts';
@@ -30,6 +31,7 @@ export class DashboardView {
 
   private tabs: TabItem[] = [
     { id: 'wallet', label: 'Carteira', icon: Icons.wallet(16) },
+    { id: 'fundamentals', label: 'Análise Fundamentalista', icon: Icons.compass(16) },
     { id: 'trades', label: 'Compras e Vendas', icon: Icons.refresh(16) },
     { id: 'incomes', label: 'Proventos', icon: Icons.coins(16) },
     { id: 'operations', label: 'Extrato', icon: Icons.fileText(16) },
@@ -188,6 +190,11 @@ export class DashboardView {
           );
           await calendarView.render();
         }
+        break;
+      }
+      case 'fundamentals': {
+        const fundamentalsView = new FundamentalsView(targetPane, this.controller);
+        await fundamentalsView.render();
         break;
       }
       case 'trades': {

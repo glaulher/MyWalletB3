@@ -21,6 +21,12 @@ export interface IDatabaseAdapter {
   saveBatch(batch: ImportBatch): Promise<void>;
   getBatches(): Promise<ImportBatch[]>;
   removeBatch(batchId: string): Promise<void>;
+  saveStockFundamentals(
+    stocksJson: Array<{ ticker: string; payload: string; updatedAt: string }>,
+  ): Promise<void>;
+  getStockFundamentals(): Promise<Array<{ ticker: string; payload: string; updatedAt: string }>>;
+  saveValuationSetting(key: string, payload: string): Promise<void>;
+  getValuationSetting(key: string): Promise<string | null>;
   clear(): Promise<void>;
 }
 
@@ -47,7 +53,7 @@ export class AppDatabase implements IDatabaseAdapter {
   }
 
   private dbName = 'MyWalletB3_DB';
-  private dbVersion = 4;
+  private dbVersion = 5;
   private idb: IDBDatabase | null = null;
   private tauriDb: unknown = null;
   private isTauri = false;
@@ -286,6 +292,19 @@ export class AppDatabase implements IDatabaseAdapter {
         batch_id TEXT
       );
     `);
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS stock_fundamentals (
+        ticker TEXT PRIMARY KEY,
+        payload TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS valuation_settings (
+        setting_key TEXT PRIMARY KEY,
+        payload TEXT NOT NULL
+      );
+    `);
 
     // Performance Indexes to eliminate full-table scans
     try {
@@ -332,6 +351,12 @@ export class AppDatabase implements IDatabaseAdapter {
           movStore.createIndex('date', 'date', { unique: false });
           movStore.createIndex('category', 'category', { unique: false });
           movStore.createIndex('batchId', 'batchId', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('stock_fundamentals')) {
+          db.createObjectStore('stock_fundamentals', { keyPath: 'ticker' });
+        }
+        if (!db.objectStoreNames.contains('valuation_settings')) {
+          db.createObjectStore('valuation_settings', { keyPath: 'setting_key' });
         }
       };
 
@@ -989,6 +1014,136 @@ export class AppDatabase implements IDatabaseAdapter {
     }
   }
 
+  async saveStockFundamentals(
+    stocksJson: Array<{ ticker: string; payload: string; updatedAt: string }>,
+  ): Promise<void> {
+    if (this.isTauri && this.tauriDb) {
+      return AppDatabase.runWithWriteLock(async () => {
+        const db = this.tauriDb as {
+          execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
+        };
+        // Single atomic INSERT OR REPLACE avoids multi-statement BEGIN/COMMIT across sqlx pool connections.
+        const snapshotPayload = JSON.stringify(stocksJson);
+        const updatedAt = stocksJson[0]?.updatedAt ?? new Date().toISOString();
+        await db.execute(
+          'INSERT OR REPLACE INTO stock_fundamentals (ticker, payload, updated_at) VALUES ($1, $2, $3)',
+          ['__SNAPSHOT__', snapshotPayload, updatedAt],
+        );
+      });
+    }
+
+    if (this.idb) {
+      return new Promise((resolve, reject) => {
+        const tx = this.idb!.transaction('stock_fundamentals', 'readwrite');
+        const store = tx.objectStore('stock_fundamentals');
+        store.clear();
+        for (const row of stocksJson) {
+          store.put({ ticker: row.ticker, payload: row.payload, updatedAt: row.updatedAt });
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+  }
+
+  async getStockFundamentals(): Promise<
+    Array<{ ticker: string; payload: string; updatedAt: string }>
+  > {
+    if (this.isTauri && this.tauriDb) {
+      const db = this.tauriDb as {
+        select: <T>(sql: string, bindParams?: unknown[]) => Promise<T[]>;
+      };
+      const rows = await db.select<{ ticker: string; payload: string; updated_at: string }>(
+        'SELECT ticker, payload, updated_at FROM stock_fundamentals',
+      );
+      const snapshotRow = rows.find((r) => r.ticker === '__SNAPSHOT__');
+      if (snapshotRow) {
+        try {
+          const parsed = JSON.parse(snapshotRow.payload) as Array<{
+            ticker: string;
+            payload: string;
+            updatedAt: string;
+          }>;
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      }
+      return rows.map((r) => ({
+        ticker: r.ticker,
+        payload: r.payload,
+        updatedAt: r.updated_at,
+      }));
+    }
+
+    if (this.idb) {
+      return new Promise((resolve, reject) => {
+        const tx = this.idb!.transaction('stock_fundamentals', 'readonly');
+        const store = tx.objectStore('stock_fundamentals');
+        const req = store.getAll();
+        req.onsuccess = () =>
+          resolve(
+            (req.result as Array<{ ticker: string; payload: string; updatedAt: string }>) || [],
+          );
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    return [];
+  }
+
+  async saveValuationSetting(key: string, payload: string): Promise<void> {
+    if (this.isTauri && this.tauriDb) {
+      return AppDatabase.runWithWriteLock(async () => {
+        const db = this.tauriDb as {
+          execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
+        };
+        await db.execute(
+          'INSERT OR REPLACE INTO valuation_settings (setting_key, payload) VALUES ($1, $2)',
+          [key, payload],
+        );
+      });
+    }
+
+    if (this.idb) {
+      return new Promise((resolve, reject) => {
+        const tx = this.idb!.transaction('valuation_settings', 'readwrite');
+        const store = tx.objectStore('valuation_settings');
+        store.put({ setting_key: key, payload });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+  }
+
+  async getValuationSetting(key: string): Promise<string | null> {
+    if (this.isTauri && this.tauriDb) {
+      const db = this.tauriDb as {
+        select: <T>(sql: string, bindParams?: unknown[]) => Promise<T[]>;
+      };
+      const rows = await db.select<{ payload: string }>(
+        'SELECT payload FROM valuation_settings WHERE setting_key = $1',
+        [key],
+      );
+      return rows[0]?.payload ?? null;
+    }
+
+    if (this.idb) {
+      return new Promise((resolve, reject) => {
+        const tx = this.idb!.transaction('valuation_settings', 'readonly');
+        const store = tx.objectStore('valuation_settings');
+        const req = store.get(key);
+        req.onsuccess = () => {
+          const res = req.result as { payload?: string } | undefined;
+          resolve(res?.payload ?? null);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    return null;
+  }
+
   async clear(): Promise<void> {
     if (this.isTauri && this.tauriDb) {
       return AppDatabase.runWithWriteLock(async () => {
@@ -997,22 +1152,21 @@ export class AppDatabase implements IDatabaseAdapter {
         await db.execute('DELETE FROM movements');
         await db.execute('DELETE FROM batches');
         await db.execute('DELETE FROM assets');
+        await db.execute('DELETE FROM stock_fundamentals');
+        await db.execute('DELETE FROM valuation_settings');
       });
     }
 
     if (this.idb) {
       return new Promise((resolve, reject) => {
-        const tx = this.idb!.transaction(
-          ['assets', 'operations', 'movements', 'batches'],
-          'readwrite',
-        );
-        tx.objectStore('assets').clear();
-        tx.objectStore('operations').clear();
-        if (tx.objectStoreNames.contains('movements')) {
-          tx.objectStore('movements').clear();
+        const storeNames = Array.from(this.idb!.objectStoreNames);
+        if (storeNames.length === 0) {
+          resolve();
+          return;
         }
-        if (tx.objectStoreNames.contains('batches')) {
-          tx.objectStore('batches').clear();
+        const tx = this.idb!.transaction(storeNames, 'readwrite');
+        for (const name of storeNames) {
+          tx.objectStore(name).clear();
         }
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
