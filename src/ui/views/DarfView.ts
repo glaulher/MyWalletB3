@@ -2,8 +2,10 @@ import { DarfCalculator } from '../../core/services/DarfCalculator.ts';
 import { Darf } from '../../core/entities/Darf.ts';
 import { IOperationRepository } from '../../core/repositories/IOperationRepository.ts';
 import { IAssetRepository } from '../../core/repositories/IAssetRepository.ts';
+import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepository.ts';
 import { PersistentOperationRepository } from '../../infrastructure/repositories/PersistentOperationRepository.ts';
 import { PersistentAssetRepository } from '../../infrastructure/repositories/PersistentAssetRepository.ts';
+import { LocalStorageDarfPaymentRepository } from '../../infrastructure/repositories/LocalStorageDarfPaymentRepository.ts';
 import { AssetType } from '../../core/entities/Asset.ts';
 import { Badge } from '../components/Badge.ts';
 import { Banner } from '../components/Banner.ts';
@@ -17,16 +19,19 @@ export class DarfView {
   private container: HTMLElement;
   private operationRepo: IOperationRepository;
   private assetRepo: IAssetRepository;
+  private paymentRepo: IDarfPaymentRepository;
   private darfCalculator = new DarfCalculator();
 
   constructor(
     container: HTMLElement,
     operationRepo: IOperationRepository = new PersistentOperationRepository(),
     assetRepo: IAssetRepository = new PersistentAssetRepository(),
+    paymentRepo: IDarfPaymentRepository = new LocalStorageDarfPaymentRepository(),
   ) {
     this.container = container;
     this.operationRepo = operationRepo;
     this.assetRepo = assetRepo;
+    this.paymentRepo = paymentRepo;
   }
 
   async render(): Promise<void> {
@@ -37,6 +42,7 @@ export class DarfView {
     );
 
     const darfs = this.darfCalculator.calculate(operations, assetTypes);
+    const paidMonths = await this.paymentRepo.getPaidMonths();
 
     const totalTaxDue = darfs.reduce((acc, d) => acc + d.taxDue, 0);
     const monthsWithTax = darfs.filter((d) => d.taxDue > 0).length;
@@ -125,10 +131,11 @@ export class DarfView {
                     <th class="text-right">Prejuízo a Transp.</th>
                     <th class="text-right">DARF Devido</th>
                     <th>Vencimento</th>
+                    <th>Pagamento</th>
                   </tr>
                 </thead>
                 <tbody>
-                  ${darfs.map((d) => this.renderRow(d)).join('')}
+                  ${darfs.map((d) => this.renderRow(d, paidMonths.has(d.monthYear))).join('')}
                 </tbody>
               </table>
             </div>
@@ -137,22 +144,34 @@ export class DarfView {
         </div>
       </div>
     `;
+
+    this.bindPaymentButtons();
   }
 
-  private renderRow(darf: Darf): string {
+  private renderRow(darf: Darf, isPaid: boolean): string {
     const isExemptBadge = darf.isStockExempt
       ? Badge.generateHtml({ label: 'Isento (< 20k)', variant: 'info' })
       : Badge.generateHtml({ label: 'Tributável (> 20k)', variant: 'warning' });
 
-    // Non-zero DARF is the number the user has to pay: give it a red pill.
+    // Non-zero DARF is the number the user has to pay: red while pending,
+    // green once marked as paid.
     const taxAmount =
       darf.taxDue > 0
         ? Badge.generateHtml({
             label: money(darf.taxDue),
-            variant: 'danger',
+            variant: isPaid ? 'success' : 'danger',
             className: 'font-mono',
           })
         : `<span class="text-muted font-mono">${money(darf.taxDue)}</span>`;
+
+    const paymentCell =
+      darf.taxDue > 0
+        ? `<button type="button" class="btn btn-small ${isPaid ? 'btn-selected' : 'btn-secondary'} btn-darf-pay"
+             data-month="${darf.monthYear}" data-paid="${isPaid}"
+             title="${isPaid ? 'Desmarcar este DARF como pago' : 'Marcar este DARF como pago'}">
+             ${isPaid ? '✓ Pago' : 'Marcar pago'}
+           </button>`
+        : '<span class="text-muted">—</span>';
     const dueDateStr = darf.dueDate
       ? `${String(darf.dueDate.getDate()).padStart(2, '0')}/${String(darf.dueDate.getMonth() + 1).padStart(2, '0')}/${darf.dueDate.getFullYear()}`
       : '-';
@@ -194,7 +213,23 @@ export class DarfView {
         <td class="text-right font-mono text-muted" title="${lossBreakdown}">${money(darf.totalLossesCarriedOver)}</td>
         <td class="text-right">${taxAmount}${accumulationBadge}</td>
         <td>${dueDateStr}</td>
+        <td>${paymentCell}</td>
       </tr>
     `;
+  }
+
+  private bindPaymentButtons(): void {
+    const buttons = this.container.querySelectorAll<HTMLButtonElement>('.btn-darf-pay');
+
+    buttons.forEach((button) => {
+      button.addEventListener('click', async () => {
+        const monthYear = button.dataset.month;
+        if (!monthYear) return;
+
+        button.disabled = true;
+        await this.paymentRepo.setPaid(monthYear, button.dataset.paid !== 'true');
+        await this.render();
+      });
+    });
   }
 }
