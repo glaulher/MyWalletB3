@@ -164,14 +164,11 @@ export class DarfView {
           })
         : `<span class="text-muted font-mono">${money(darf.taxDue)}</span>`;
 
-    const paymentCell =
-      darf.taxDue > 0
-        ? `<button type="button" class="btn btn-small ${isPaid ? 'btn-selected' : 'btn-secondary'} btn-darf-pay"
-             data-month="${darf.monthYear}" data-paid="${isPaid}"
-             title="${isPaid ? 'Desmarcar este DARF como pago' : 'Marcar este DARF como pago'}">
-             ${isPaid ? '✓ Pago' : 'Marcar pago'}
-           </button>`
-        : '<span class="text-muted">—</span>';
+    const paymentCell = `<button type="button" class="btn btn-small ${isPaid ? 'btn-selected' : 'btn-danger'} btn-darf-pay"
+      data-month="${darf.monthYear}" data-paid="${isPaid}"
+      title="${isPaid ? 'Desmarcar este DARF como pago' : 'Marcar este DARF como pago'}">
+      ${isPaid ? 'Pago' : 'Pagar'}
+    </button>`;
     const dueDateStr = darf.dueDate
       ? `${String(darf.dueDate.getDate()).padStart(2, '0')}/${String(darf.dueDate.getMonth() + 1).padStart(2, '0')}/${darf.dueDate.getFullYear()}`
       : '-';
