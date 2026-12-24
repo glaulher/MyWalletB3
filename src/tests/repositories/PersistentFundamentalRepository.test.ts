@@ -34,6 +34,8 @@ describe('PersistentFundamentalRepository', () => {
         settings.set(key, payload);
       },
       getValuationSetting: async (key) => settings.get(key) ?? null,
+      getDarfPaidMonths: async () => [],
+      setDarfPaid: async () => {},
       clear: async () => {
         savedSnapshot = [];
         settings.clear();

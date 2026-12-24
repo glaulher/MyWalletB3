@@ -27,6 +27,8 @@ export interface IDatabaseAdapter {
   getStockFundamentals(): Promise<Array<{ ticker: string; payload: string; updatedAt: string }>>;
   saveValuationSetting(key: string, payload: string): Promise<void>;
   getValuationSetting(key: string): Promise<string | null>;
+  getDarfPaidMonths(): Promise<string[]>;
+  setDarfPaid(monthYear: string, paid: boolean): Promise<void>;
   clear(): Promise<void>;
 }
 
@@ -53,7 +55,7 @@ export class AppDatabase implements IDatabaseAdapter {
   }
 
   private dbName = 'MyWalletB3_DB';
-  private dbVersion = 5;
+  private dbVersion = 6;
   private idb: IDBDatabase | null = null;
   private tauriDb: unknown = null;
   private isTauri = false;
@@ -305,6 +307,12 @@ export class AppDatabase implements IDatabaseAdapter {
         payload TEXT NOT NULL
       );
     `);
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS darf_payments (
+        month_year TEXT PRIMARY KEY,
+        paid_at TEXT NOT NULL
+      );
+    `);
 
     // Performance Indexes to eliminate full-table scans
     try {
@@ -357,6 +365,9 @@ export class AppDatabase implements IDatabaseAdapter {
         }
         if (!db.objectStoreNames.contains('valuation_settings')) {
           db.createObjectStore('valuation_settings', { keyPath: 'setting_key' });
+        }
+        if (!db.objectStoreNames.contains('darf_payments')) {
+          db.createObjectStore('darf_payments', { keyPath: 'monthYear' });
         }
       };
 
@@ -1081,6 +1092,65 @@ export class AppDatabase implements IDatabaseAdapter {
     return null;
   }
 
+  async getDarfPaidMonths(): Promise<string[]> {
+    if (this.isTauri && this.tauriDb) {
+      const db = this.tauriDb as {
+        select: <T>(sql: string, bindParams?: unknown[]) => Promise<T[]>;
+      };
+      const rows = await db.select<{ month_year: string }>(
+        'SELECT month_year FROM darf_payments ORDER BY month_year ASC',
+      );
+      return rows.map((r) => r.month_year);
+    }
+
+    if (this.idb) {
+      return new Promise((resolve, reject) => {
+        const tx = this.idb!.transaction('darf_payments', 'readonly');
+        const store = tx.objectStore('darf_payments');
+        const req = store.getAll();
+        req.onsuccess = () => {
+          const rows = (req.result as Array<{ monthYear: string }>) || [];
+          resolve(rows.map((r) => r.monthYear).sort());
+        };
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    return [];
+  }
+
+  async setDarfPaid(monthYear: string, paid: boolean): Promise<void> {
+    if (this.isTauri && this.tauriDb) {
+      return AppDatabase.runWithWriteLock(async () => {
+        const db = this.tauriDb as {
+          execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
+        };
+        if (paid) {
+          await db.execute(
+            'INSERT OR REPLACE INTO darf_payments (month_year, paid_at) VALUES ($1, $2)',
+            [monthYear, new Date().toISOString()],
+          );
+        } else {
+          await db.execute('DELETE FROM darf_payments WHERE month_year = $1', [monthYear]);
+        }
+      });
+    }
+
+    if (this.idb) {
+      return new Promise((resolve, reject) => {
+        const tx = this.idb!.transaction('darf_payments', 'readwrite');
+        const store = tx.objectStore('darf_payments');
+        if (paid) {
+          store.put({ monthYear, paidAt: new Date().toISOString() });
+        } else {
+          store.delete(monthYear);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+  }
+
   async clear(): Promise<void> {
     if (this.isTauri && this.tauriDb) {
       return AppDatabase.runWithWriteLock(async () => {
@@ -1091,6 +1161,7 @@ export class AppDatabase implements IDatabaseAdapter {
         await db.execute('DELETE FROM assets');
         await db.execute('DELETE FROM stock_fundamentals');
         await db.execute('DELETE FROM valuation_settings');
+        await db.execute('DELETE FROM darf_payments');
       });
     }
 

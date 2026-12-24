@@ -4,23 +4,12 @@ import { InMemoryOperationRepository } from '../../infrastructure/repositories/I
 import { InMemoryAssetRepository } from '../../infrastructure/repositories/InMemoryAssetRepository.ts';
 import { InMemoryMovementRepository } from '../../infrastructure/repositories/InMemoryMovementRepository.ts';
 import { InMemoryFundamentalRepository } from '../../infrastructure/repositories/InMemoryFundamentalRepository.ts';
-import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepository.ts';
+import { InMemoryDarfPaymentRepository } from '../../infrastructure/repositories/InMemoryDarfPaymentRepository.ts';
 import { Operation } from '../../core/entities/Operation.ts';
 import { Movement } from '../../core/entities/Movement.ts';
 import { Asset, AssetType } from '../../core/entities/Asset.ts';
 import { ImportBatch } from '../../core/entities/ImportBatch.ts';
 import { DEFAULT_VALUATION_ASSUMPTIONS } from '../../core/entities/FundamentalTypes.ts';
-
-class InMemoryDarfPaymentRepository implements IDarfPaymentRepository {
-  private paid = new Set<string>();
-  async getPaidMonths(): Promise<Set<string>> {
-    return new Set(this.paid);
-  }
-  async setPaid(monthYear: string, paid: boolean): Promise<void> {
-    if (paid) this.paid.add(monthYear);
-    else this.paid.delete(monthYear);
-  }
-}
 
 describe('BackupService', () => {
   it('should export database to valid JSON string and restore cleanly', async () => {

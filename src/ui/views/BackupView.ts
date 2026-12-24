@@ -7,7 +7,7 @@ import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepo
 import { PersistentOperationRepository } from '../../infrastructure/repositories/PersistentOperationRepository.ts';
 import { PersistentAssetRepository } from '../../infrastructure/repositories/PersistentAssetRepository.ts';
 import { PersistentFundamentalRepository } from '../../infrastructure/repositories/PersistentFundamentalRepository.ts';
-import { LocalStorageDarfPaymentRepository } from '../../infrastructure/repositories/LocalStorageDarfPaymentRepository.ts';
+import { PersistentDarfPaymentRepository } from '../../infrastructure/repositories/PersistentDarfPaymentRepository.ts';
 import { Button } from '../components/Button.ts';
 import { Banner } from '../components/Banner.ts';
 import { Icons } from '../components/Icons.ts';
@@ -27,7 +27,7 @@ export class BackupView {
     assetRepo: IAssetRepository = new PersistentAssetRepository(),
     movementRepo?: IMovementRepository,
     fundamentalRepo: IFundamentalRepository = new PersistentFundamentalRepository(),
-    darfPaymentRepo: IDarfPaymentRepository = new LocalStorageDarfPaymentRepository(),
+    darfPaymentRepo: IDarfPaymentRepository = new PersistentDarfPaymentRepository(),
   ) {
     this.container = container;
     this.onStateChange = onStateChange;

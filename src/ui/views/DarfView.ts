@@ -5,7 +5,7 @@ import { IAssetRepository } from '../../core/repositories/IAssetRepository.ts';
 import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepository.ts';
 import { PersistentOperationRepository } from '../../infrastructure/repositories/PersistentOperationRepository.ts';
 import { PersistentAssetRepository } from '../../infrastructure/repositories/PersistentAssetRepository.ts';
-import { LocalStorageDarfPaymentRepository } from '../../infrastructure/repositories/LocalStorageDarfPaymentRepository.ts';
+import { PersistentDarfPaymentRepository } from '../../infrastructure/repositories/PersistentDarfPaymentRepository.ts';
 import { AssetType } from '../../core/entities/Asset.ts';
 import { Badge } from '../components/Badge.ts';
 import { Banner } from '../components/Banner.ts';
@@ -26,7 +26,7 @@ export class DarfView {
     container: HTMLElement,
     operationRepo: IOperationRepository = new PersistentOperationRepository(),
     assetRepo: IAssetRepository = new PersistentAssetRepository(),
-    paymentRepo: IDarfPaymentRepository = new LocalStorageDarfPaymentRepository(),
+    paymentRepo: IDarfPaymentRepository = new PersistentDarfPaymentRepository(),
   ) {
     this.container = container;
     this.operationRepo = operationRepo;
@@ -44,8 +44,19 @@ export class DarfView {
     const darfs = this.darfCalculator.calculate(operations, assetTypes);
     const paidMonths = await this.paymentRepo.getPaidMonths();
 
-    const totalTaxDue = darfs.reduce((acc, d) => acc + d.taxDue, 0);
-    const monthsWithTax = darfs.filter((d) => d.taxDue > 0).length;
+    const totalTaxDue = darfs.reduce(
+      (acc, d) => acc + (paidMonths.has(d.monthYear) ? 0 : d.taxDue),
+      0,
+    );
+    const paidTaxTotal = darfs.reduce(
+      (acc, d) => acc + (paidMonths.has(d.monthYear) ? d.taxDue : 0),
+      0,
+    );
+    const monthsWithTax = darfs.filter((d) => d.taxDue > 0 && !paidMonths.has(d.monthYear)).length;
+    const taxDueSubtext =
+      paidTaxTotal > 0
+        ? `${monthsWithTax} meses a pagar · ${money(paidTaxTotal)} já pago`
+        : `${monthsWithTax} meses com imposto a pagar`;
     const latestDarf = darfs.length > 0 ? darfs[0] : null;
     const accumulatedLoss = latestDarf ? latestDarf.totalLossesCarriedOver : 0;
     const accumulatedDarf = darfs.length > 0 ? darfs[0].taxAccumulated : 0;
@@ -66,7 +77,7 @@ export class DarfView {
             title: 'Total de Imposto Devido',
             icon: Icons.dollarSign(18),
             value: money(totalTaxDue),
-            subtext: `${monthsWithTax} meses com imposto a pagar`,
+            subtext: taxDueSubtext,
           })}
           ${KpiCard.generateHtml({
             title: 'Meses com Venda',

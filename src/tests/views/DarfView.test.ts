@@ -1,23 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import { Asset } from '../../core/entities/Asset.ts';
 import { Operation } from '../../core/entities/Operation.ts';
-import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepository.ts';
 import { InMemoryAssetRepository } from '../../infrastructure/repositories/InMemoryAssetRepository.ts';
+import { InMemoryDarfPaymentRepository } from '../../infrastructure/repositories/InMemoryDarfPaymentRepository.ts';
 import { InMemoryOperationRepository } from '../../infrastructure/repositories/InMemoryOperationRepository.ts';
 import { DarfView } from '../../ui/views/DarfView.ts';
-
-class InMemoryDarfPaymentRepository implements IDarfPaymentRepository {
-  private paid = new Set<string>();
-
-  async getPaidMonths(): Promise<Set<string>> {
-    return new Set(this.paid);
-  }
-
-  async setPaid(monthYear: string, paid: boolean): Promise<void> {
-    if (paid) this.paid.add(monthYear);
-    else this.paid.delete(monthYear);
-  }
-}
 
 function createMockContainer() {
   type Listener = () => Promise<void> | void;
@@ -94,6 +81,10 @@ describe('DarfView payment buttons', () => {
     const view = new DarfView(mock.container, opRepo, assetRepo, paymentRepo);
     await view.render();
 
+    // Initially 02/2026 has R$ 40,00 due (20% of 200 FII profit)
+    expect(mock.container.innerHTML).toContain('R$ 40,00');
+    expect(mock.container.innerHTML).toContain('1 meses com imposto a pagar');
+
     // Both months must have a button (not '—' for exempt month)
     const initialButtons = mock.getButtons();
     expect(initialButtons.length).toBe(2);
@@ -105,7 +96,7 @@ describe('DarfView payment buttons', () => {
       expect(btn.dataset.paid).toBe('false');
     }
 
-    // Click 01/2026 (even zero tax row) -> turns green 'Pago'
+    // Click 01/2026 (zero tax row) -> turns green 'Pago', total due stays R$ 40,00
     await mock.clickMonth('01/2026');
     const afterFirstClick = mock.getButtons();
     const janBtn = afterFirstClick.find((b) => b.dataset.month === '01/2026');
@@ -119,12 +110,25 @@ describe('DarfView payment buttons', () => {
     expect(febBtn?.className).toContain('btn-danger');
     expect(febBtn?.text).toBe('Pagar');
 
-    // Click 01/2026 again -> toggles back to light-red 'Pagar'
+    // Click 02/2026 (R$ 40,00 due) -> final tax due drops to R$ 0,00
+    await mock.clickMonth('02/2026');
+    expect(mock.container.innerHTML).toContain('0 meses a pagar');
+    expect(mock.container.innerHTML).toContain('R$ 40,00 já pago');
+    // KPI Total de Imposto Devido card value is now R$ 0,00
+    expect(mock.container.innerHTML).toMatch(
+      /Total de Imposto Devido[\s\S]*?<div class="kpi-value">R\$\s*0,00<\/div>/,
+    );
+
+    // Click 01/2026 and 02/2026 again -> toggles back to light-red 'Pagar' and R$ 40,00 due
     await mock.clickMonth('01/2026');
-    const afterSecondClick = mock.getButtons();
-    const janReverted = afterSecondClick.find((b) => b.dataset.month === '01/2026');
+    await mock.clickMonth('02/2026');
+    const afterRevert = mock.getButtons();
+    const janReverted = afterRevert.find((b) => b.dataset.month === '01/2026');
     expect(janReverted?.className).toContain('btn-danger');
     expect(janReverted?.text).toBe('Pagar');
     expect(janReverted?.dataset.paid).toBe('false');
+    expect(mock.container.innerHTML).toMatch(
+      /Total de Imposto Devido[\s\S]*?<div class="kpi-value">R\$\s*40,00<\/div>/,
+    );
   });
 });
