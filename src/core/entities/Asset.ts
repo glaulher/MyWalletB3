@@ -6,6 +6,7 @@ export const VALID_ASSET_TYPES = [
   'unit',
   'option',
   'etf',
+  'fixed-income',
 ] as const;
 
 export type AssetType = (typeof VALID_ASSET_TYPES)[number];

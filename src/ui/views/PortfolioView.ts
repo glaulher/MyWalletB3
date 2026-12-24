@@ -2,7 +2,7 @@ import { DashboardSummary } from '../../core/controllers/DashboardController.ts'
 import { ConsolidatedPosition } from '../../core/entities/ConsolidatedPosition.ts';
 import { AllocationChart, SliceData } from '../components/AllocationChart.ts';
 import { ColumnChart, ColumnChartItem } from '../components/ColumnChart.ts';
-import { Badge } from '../components/Badge.ts';
+import { Badge, getAssetTypeDisplay } from '../components/Badge.ts';
 import { KpiCard } from '../components/KpiCard.ts';
 import { Icons } from '../components/Icons.ts';
 import {
@@ -12,7 +12,8 @@ import {
 } from '../../core/services/MarketQuoteService.ts';
 import { escapeHtml } from '../utils/sanitize.ts';
 
-export type PortfolioCategoryKey = 'all' | 'fii' | 'fi-infra' | 'stock' | 'bdr' | 'option';
+export type PortfolioCategoryKey =
+  'all' | 'fii' | 'fi-infra' | 'stock' | 'bdr' | 'option' | 'fixed-income';
 
 interface CategoryConfig {
   key: PortfolioCategoryKey;
@@ -63,6 +64,14 @@ const CATEGORY_CONFIGS: CategoryConfig[] = [
     icon: Icons.tag(18),
     color: '#06b6d4',
     matches: (pos) => pos.type === 'option',
+  },
+  {
+    key: 'fixed-income',
+    label: 'Renda Fixa (CDB, LCI, LCA, Tesouro)',
+    badgeLabel: 'Renda Fixa',
+    icon: Icons.landmark(18),
+    color: '#14b8a6',
+    matches: (pos) => pos.type === 'fixed-income',
   },
 ];
 
@@ -347,26 +356,9 @@ export class PortfolioView {
                       const pctWallet =
                         totalInvested > 0 ? (pos.totalCost / totalInvested) * 100 : 0;
 
-                      let typeLabel = 'Ação';
-                      let badgeVariant: 'stock' | 'fii' | 'fi-infra' | 'bdr' | 'unit' | 'option' =
-                        'stock';
-
-                      if (pos.type === 'fi-infra') {
-                        typeLabel = 'FI-Infra';
-                        badgeVariant = 'fi-infra';
-                      } else if (pos.type === 'fii') {
-                        typeLabel = 'FII';
-                        badgeVariant = 'fii';
-                      } else if (pos.type === 'bdr') {
-                        typeLabel = 'BDR';
-                        badgeVariant = 'bdr';
-                      } else if (pos.type === 'unit') {
-                        typeLabel = 'Unit';
-                        badgeVariant = 'unit';
-                      } else if (pos.type === 'option') {
-                        typeLabel = 'Opção';
-                        badgeVariant = 'option';
-                      }
+                      const { label: typeLabel, variant: badgeVariant } = getAssetTypeDisplay(
+                        pos.type,
+                      );
 
                       // Quote display
                       let quoteHtml = `<span class="text-muted" style="font-size: 11px;">-</span>`;
@@ -538,7 +530,9 @@ export class PortfolioView {
       this.render(summary);
 
       try {
-        const tickers = summary.positions.map((p) => p.ticker);
+        const tickers = summary.positions
+          .filter((p) => p.type !== 'fixed-income')
+          .map((p) => p.ticker);
         const batch = await this.quoteService.fetchQuotesDetailed(tickers);
         this.quotes = this.quoteService.getCachedQuotes();
 

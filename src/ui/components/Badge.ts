@@ -1,3 +1,5 @@
+import { AssetType } from '../../core/entities/Asset.ts';
+
 export type BadgeVariant =
   | 'stock'
   | 'fii'
@@ -6,6 +8,7 @@ export type BadgeVariant =
   | 'unit'
   | 'option'
   | 'etf'
+  | 'fixed-income'
   | 'buy'
   | 'sell'
   | 'info'
@@ -13,6 +16,22 @@ export type BadgeVariant =
   | 'danger'
   | 'warning'
   | 'secondary';
+
+const ASSET_TYPE_DISPLAY: Record<AssetType, { label: string; variant: BadgeVariant }> = {
+  stock: { label: 'Ação', variant: 'stock' },
+  fii: { label: 'FII', variant: 'fii' },
+  'fi-infra': { label: 'FI-Infra', variant: 'fi-infra' },
+  bdr: { label: 'BDR', variant: 'bdr' },
+  unit: { label: 'Unit', variant: 'unit' },
+  option: { label: 'Opção', variant: 'option' },
+  etf: { label: 'ETF', variant: 'etf' },
+  'fixed-income': { label: 'Renda Fixa', variant: 'fixed-income' },
+};
+
+export function getAssetTypeDisplay(type?: AssetType): { label: string; variant: BadgeVariant } {
+  if (!type) return ASSET_TYPE_DISPLAY.stock;
+  return ASSET_TYPE_DISPLAY[type] ?? { label: String(type).toUpperCase(), variant: 'secondary' };
+}
 
 export interface BadgeProps {
   label: string;
@@ -50,6 +69,8 @@ export class Badge {
         return 'badge-type-option';
       case 'etf':
         return 'badge-type-etf';
+      case 'fixed-income':
+        return 'badge-type-fixed-income';
       case 'buy':
         return 'badge-buy';
       case 'sell':

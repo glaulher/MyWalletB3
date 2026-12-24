@@ -4,7 +4,7 @@ import {
 } from '../../core/services/IncomeReportGenerator.ts';
 import { IOperationRepository } from '../../core/repositories/IOperationRepository.ts';
 import { PersistentOperationRepository } from '../../infrastructure/repositories/PersistentOperationRepository.ts';
-import { Badge } from '../components/Badge.ts';
+import { Badge, getAssetTypeDisplay } from '../components/Badge.ts';
 import { KpiCard } from '../components/KpiCard.ts';
 import { Icons } from '../components/Icons.ts';
 import { escapeHtml } from '../utils/sanitize.ts';
@@ -111,16 +111,9 @@ export class IncomeReportView {
                 <tbody>
                   ${items
                     .map((item, idx) => {
-                      const badgeVariant =
-                        item.assetType === 'stock'
-                          ? 'stock'
-                          : item.assetType === 'fii'
-                            ? 'fii'
-                            : item.assetType === 'unit'
-                              ? 'unit'
-                              : item.assetType === 'option'
-                                ? 'option'
-                                : 'bdr';
+                      const { label: typeLabel, variant: badgeVariant } = getAssetTypeDisplay(
+                        item.assetType,
+                      );
 
                       return `
                       <tr>
@@ -130,7 +123,7 @@ export class IncomeReportView {
                         </td>
                         <td>
                           <span class="font-bold">${escapeHtml(item.ticker)}</span>
-                          <div>${Badge.generateHtml({ label: item.assetType.toUpperCase(), variant: badgeVariant })}</div>
+                          <div>${Badge.generateHtml({ label: typeLabel, variant: badgeVariant })}</div>
                         </td>
                         <td class="text-right">${item.quantity.toLocaleString('pt-BR')}</td>
                         <td class="text-right font-mono">R$ ${item.averagePrice.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}</td>

@@ -5,7 +5,7 @@ import {
   TradeSummaryCalculator,
   AssetTradeSummary,
 } from '../../core/services/TradeSummaryCalculator.ts';
-import { Badge } from '../components/Badge.ts';
+import { Badge, getAssetTypeDisplay } from '../components/Badge.ts';
 import { KpiCard } from '../components/KpiCard.ts';
 import { Icons } from '../components/Icons.ts';
 import { InfiniteScroll } from '../components/InfiniteScroll.ts';
@@ -143,6 +143,7 @@ export class TradesView {
                 <button type="button" class="btn-filter ${this.filterCategory === 'stock' ? 'selected' : ''}" data-cat="stock">Ações</button>
                 <button type="button" class="btn-filter ${this.filterCategory === 'bdr' ? 'selected' : ''}" data-cat="bdr">BDR</button>
                 <button type="button" class="btn-filter ${this.filterCategory === 'option' ? 'selected' : ''}" data-cat="option">Opções</button>
+                <button type="button" class="btn-filter ${this.filterCategory === 'fixed-income' ? 'selected' : ''}" data-cat="fixed-income">Renda Fixa</button>
               </div>
             </div>
           </div>
@@ -171,26 +172,9 @@ export class TradesView {
                 <tbody>
                   ${filteredSummaries
                     .map((s: AssetTradeSummary) => {
-                      let typeLabel = 'Ação';
-                      let badgeVariant: 'stock' | 'fii' | 'fi-infra' | 'bdr' | 'unit' | 'option' =
-                        'stock';
-
-                      if (s.type === 'fi-infra') {
-                        typeLabel = 'FI-Infra';
-                        badgeVariant = 'fi-infra';
-                      } else if (s.type === 'fii') {
-                        typeLabel = 'FII';
-                        badgeVariant = 'fii';
-                      } else if (s.type === 'bdr') {
-                        typeLabel = 'BDR';
-                        badgeVariant = 'bdr';
-                      } else if (s.type === 'unit') {
-                        typeLabel = 'Unit';
-                        badgeVariant = 'unit';
-                      } else if (s.type === 'option') {
-                        typeLabel = 'Opção';
-                        badgeVariant = 'option';
-                      }
+                      const { label: typeLabel, variant: badgeVariant } = getAssetTypeDisplay(
+                        s.type,
+                      );
 
                       const profitClass =
                         s.realizedProfit > 0

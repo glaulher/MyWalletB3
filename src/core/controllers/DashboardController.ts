@@ -352,7 +352,9 @@ export class DashboardController {
       stock: 'Ações',
       unit: 'Units',
       bdr: 'BDRs',
+      etf: 'ETFs',
       option: 'Opções',
+      'fixed-income': 'Renda Fixa',
     };
 
     const allocationByType = Object.entries(typeTotals).map(([type, cost]) => ({

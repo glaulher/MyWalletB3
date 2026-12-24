@@ -52,8 +52,17 @@ describe('B3Parser', () => {
     expect(parser.detectAssetType('PETR4')).toBe('stock');
     expect(parser.detectAssetType('VALE3')).toBe('stock');
     expect(parser.detectAssetType('HGLG11')).toBe('fii');
+    expect(parser.detectAssetType('RBRX11')).toBe('fii');
     expect(parser.detectAssetType('CPTI11')).toBe('fi-infra');
     expect(parser.detectAssetType('BDIF11')).toBe('fi-infra');
+    expect(parser.detectAssetType('CDB')).toBe('fixed-income');
+    expect(parser.detectAssetType('CDB5260VHD3')).toBe('fixed-income');
+    expect(parser.detectAssetType('CDBC24962TS')).toBe('fixed-income');
+    expect(parser.detectAssetType('LCI')).toBe('fixed-income');
+    expect(parser.detectAssetType('LCA')).toBe('fixed-income');
+    expect(parser.detectAssetType('24L02170291')).toBe('fixed-income');
+    expect(parser.detectAssetType('TESOURO')).toBe('fixed-income');
+    expect(parser.detectAssetType('TITULO', 'Renda Fixa')).toBe('fixed-income');
     expect(parser.detectAssetType('BERK34')).toBe('bdr');
     expect(parser.detectAssetType('AAPL34')).toBe('bdr');
     expect(parser.detectAssetType('TAEE11')).toBe('unit');

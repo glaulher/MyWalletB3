@@ -666,6 +666,11 @@ option {
   color: #60a5fa;
 }
 
+.badge-type-fixed-income {
+  background-color: rgba(20, 184, 166, 0.15);
+  color: #2dd4bf;
+}
+
 .badge-warning {
   background-color: rgba(245, 158, 11, 0.15);
   color: #fbbf24;

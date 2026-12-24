@@ -383,4 +383,12 @@ describe('DarfCalculator', () => {
     expect(september?.swingTax).toBe(0);
     expect(september?.lossesCarriedOver.swing).toBe(500);
   });
+
+  it('should exclude fixed-income (CDB/LCI/LCA/Tesouro) operations from variable-income DARF calculation', () => {
+    const cdbBuy = new Operation('1', new Date(2026, 7, 1), 'CDB5260VHD3', 'buy', 1, 25000, 0);
+    const cdbSell = new Operation('2', new Date(2026, 7, 20), 'CDB5260VHD3', 'sell', 1, 26000, 0);
+
+    const darfs = calculator.calculate([cdbBuy, cdbSell]);
+    expect(darfs).toEqual([]);
+  });
 });

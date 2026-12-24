@@ -375,11 +375,41 @@ export class B3Parser {
     return clean;
   }
 
+  private isFixedIncome(normalized: string, market?: string): boolean {
+    if (market) {
+      const m = market
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      if (
+        ['renda fixa', 'tesouro', 'cdb', 'lci', 'lca', 'cri', 'cra', 'rdb', 'debenture'].some(
+          (kw) => m.includes(kw),
+        )
+      ) {
+        return true;
+      }
+    }
+
+    if (['CDB', 'LCI', 'LCA', 'RDB', 'CRI', 'CRA'].includes(normalized)) {
+      return true;
+    }
+
+    return (
+      /^(CDB|LCI|LCA|RDB|CRI|CRA)[A-Z0-9]{4,}$/.test(normalized) ||
+      /^(TESOURO|LFT|LTN|NTN)/.test(normalized) ||
+      /^\d{2}[A-Z][A-Z0-9]{5,}$/.test(normalized)
+    );
+  }
+
   /**
    * Detects asset type based on ticker code and optional market
    */
   detectAssetType(ticker: string, market?: string): AssetType {
     const normalized = this.normalizeTicker(ticker, market);
+
+    if (this.isFixedIncome(normalized, market)) {
+      return 'fixed-income';
+    }
 
     if (market) {
       const m = market.toLowerCase();
@@ -445,7 +475,6 @@ export class B3Parser {
       'RZIF11',
       'ICRI11',
       'QUAS11',
-      'RBRX11',
       'SULI11',
       'TGIF11',
       'ZAVI11',

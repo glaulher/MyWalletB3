@@ -6,7 +6,7 @@ import { PersistentOperationRepository } from '../../infrastructure/repositories
 import { AveragePriceCalculator } from '../../core/services/AveragePriceCalculator.ts';
 import { IncomeCalculator } from '../../core/services/IncomeCalculator.ts';
 import { B3MovementParser } from '../../core/services/B3MovementParser.ts';
-import { Badge } from '../components/Badge.ts';
+import { Badge, getAssetTypeDisplay } from '../components/Badge.ts';
 import { KpiCard } from '../components/KpiCard.ts';
 import { Icons } from '../components/Icons.ts';
 import { ColumnChart } from '../components/ColumnChart.ts';
@@ -254,10 +254,11 @@ export class IncomesView {
                                 </span>`
                               : `<span style="color: var(--text-muted); font-size: 12px;">—</span>`;
 
+                          const assetBadge = getAssetTypeDisplay(a.assetType);
                           return `
                       <tr>
                         <td style="font-weight: 600; font-family: ui-monospace, monospace;">${escapeHtml(a.ticker)}</td>
-                        <td>${Badge.generateHtml({ label: a.assetType.toUpperCase(), variant: a.assetType })}</td>
+                        <td>${Badge.generateHtml({ label: assetBadge.label, variant: assetBadge.variant })}</td>
                         <td style="text-align: right; font-weight: 700; color: #10b981;">
                           R$ ${a.totalIncome.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>

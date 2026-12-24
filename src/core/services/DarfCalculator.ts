@@ -19,7 +19,7 @@ const round2 = (value: number): number => Math.round(value * 100) / 100;
 type SwingKey = 'stock' | 'unit' | 'bdr' | 'etf' | 'fiInfra' | 'fii' | 'option';
 
 /** Which monthly counter an asset type feeds. FI-Infra is tracked but exempt. */
-const SWING_KEY: Record<AssetType, SwingKey> = {
+const SWING_KEY: Record<Exclude<AssetType, 'fixed-income'>, SwingKey> = {
   stock: 'stock',
   unit: 'unit',
   bdr: 'bdr',
@@ -193,8 +193,15 @@ export class DarfCalculator {
     const resolveType = (ticker: string): AssetType =>
       assetTypes?.get(ticker) ?? this.parser.detectAssetType(ticker);
 
-    const dayTrades = this.collectDayTrades(operations);
-    const buckets = this.accumulateBuckets(operations, resolveType, dayTrades);
+    const variableOps = operations.filter(
+      (op) => resolveType(op.asset.toUpperCase().trim()) !== 'fixed-income',
+    );
+    if (variableOps.length === 0) {
+      return [];
+    }
+
+    const dayTrades = this.collectDayTrades(variableOps);
+    const buckets = this.accumulateBuckets(variableOps, resolveType, dayTrades);
 
     const pools = createPools();
     const darfs: Darf[] = [];
@@ -355,9 +362,11 @@ export class DarfCalculator {
         const sales = swingQty * op.unitPrice;
         const netSaleTotal = sales - (op.fees * swingQty) / op.quantity;
         const profit = netSaleTotal - swingQty * position.averagePrice;
-        const key = SWING_KEY[assetType];
-        bucket[`${key}Sales`] += sales;
-        bucket[`${key}Profit`] += profit;
+        if (assetType !== 'fixed-income') {
+          const key = SWING_KEY[assetType];
+          bucket[`${key}Sales`] += sales;
+          bucket[`${key}Profit`] += profit;
+        }
       }
     }
 

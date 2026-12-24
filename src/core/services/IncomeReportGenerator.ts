@@ -73,7 +73,13 @@ export class IncomeReportGenerator {
 
       const { groupCode, itemCode, groupName } = this.getRevenueCodes(assetType);
       const unitLabel =
-        assetType === 'fii' ? 'cotas' : assetType === 'option' ? 'contratos de opções' : 'ações';
+        assetType === 'fii' || assetType === 'fi-infra'
+          ? 'cotas'
+          : assetType === 'option'
+            ? 'contratos de opções'
+            : assetType === 'fixed-income'
+              ? 'títulos/unidades'
+              : 'ações';
 
       const avgFormatted = pos.averagePrice.toLocaleString('pt-BR', {
         minimumFractionDigits: 2,
@@ -134,6 +140,12 @@ export class IncomeReportGenerator {
           groupCode: '04',
           itemCode: '04',
           groupName: '04 - Aplicações e Investimentos (Ativos no Exterior / BDR)',
+        };
+      case 'fixed-income':
+        return {
+          groupCode: '04',
+          itemCode: '02',
+          groupName: '04 - Aplicações e Investimentos (Títulos Públicos e Privados / Renda Fixa)',
         };
       case 'option':
       default:
