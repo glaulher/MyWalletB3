@@ -2,7 +2,7 @@ import {
   DashboardController,
   DashboardSummary,
 } from '../../core/controllers/DashboardController.ts';
-import { TabBar, TabItem } from '../components/TabBar.ts';
+import { Sidebar, SidebarItem } from '../components/Sidebar.ts';
 import { Button } from '../components/Button.ts';
 import { Banner } from '../components/Banner.ts';
 import { Icons } from '../components/Icons.ts';
@@ -27,9 +27,10 @@ export class DashboardView {
   private fileInput!: HTMLInputElement;
   private statusMessageEl!: HTMLElement;
   private activeTabId = 'wallet';
+  private sidebarCollapsed = true;
   private renderedTabs = new Set<string>();
 
-  private tabs: TabItem[] = [
+  private tabs: SidebarItem[] = [
     { id: 'wallet', label: 'Carteira', icon: Icons.wallet(16) },
     { id: 'fundamentals', label: 'Análise Fundamentalista', icon: Icons.compass(16) },
     { id: 'trades', label: 'Compras e Vendas', icon: Icons.refresh(16) },
@@ -50,11 +51,11 @@ export class DashboardView {
     const summary = await this.controller.load();
 
     this.container.innerHTML = `
-      <div class="dashboard-wrapper">
+      <div class="app-shell" data-sidebar-collapsed="${this.sidebarCollapsed ? 'true' : 'false'}">
         <header class="app-header">
           <div class="header-left">
             <div class="app-brand">
-              <span class="brand-icon">${Icons.appLogo(44)}</span>
+              <span class="brand-icon">${Icons.appLogo(38)}</span>
               <div>
                 <h1 class="brand-title">MyWalletB3</h1>
                 <p class="brand-subtitle">Gestão de Carteira, Preço Médio e Fiscal B3</p>
@@ -80,60 +81,66 @@ export class DashboardView {
           </div>
         </header>
 
-        <div id="status-message"></div>
+        ${Sidebar.generateHtml({
+          items: this.tabs,
+          activeId: this.activeTabId,
+          collapsed: this.sidebarCollapsed,
+        })}
 
-        <!-- Ponto de Restauração Ativo -->
-        <div id="batch-info-container">
-          ${
-            summary.lastBatch
-              ? `
-            <div class="batch-banner">
-              <div class="batch-chip">
-                <span class="batch-chip-icon">${Icons.shieldCheck(14)}</span>
-                <span>Ponto de restauração: <strong>${escapeHtml(summary.lastBatch.fileName)}</strong> (${escapeHtml(summary.lastBatch.importedAt.toLocaleString('pt-BR'))})</span>
+        <div class="dashboard-wrapper">
+          <div id="status-message"></div>
+
+          <!-- Ponto de Restauração Ativo -->
+          <div id="batch-info-container">
+            ${
+              summary.lastBatch
+                ? `
+              <div class="batch-banner">
+                <div class="batch-chip">
+                  <span class="batch-chip-icon">${Icons.shieldCheck(14)}</span>
+                  <span>Ponto de restauração: <strong>${escapeHtml(summary.lastBatch.fileName)}</strong> (${escapeHtml(summary.lastBatch.importedAt.toLocaleString('pt-BR'))})</span>
+                </div>
               </div>
-            </div>
-          `
-              : ''
-          }
+            `
+                : ''
+            }
+          </div>
+
+          <!-- Área de Conteúdo das Abas (Keep-Alive Panes) -->
+          <main id="tab-content-area" class="dashboard-body">
+            ${this.tabs
+              .map(
+                (tab) => `
+              <div id="tab-pane-${tab.id}" class="tab-pane" style="display: ${tab.id === this.activeTabId ? 'block' : 'none'};"></div>
+            `,
+              )
+              .join('')}
+          </main>
         </div>
-
-        <!-- Barra de Abas -->
-        <div id="tab-bar-container" style="margin-bottom: 24px;"></div>
-
-        <!-- Área de Conteúdo das Abas (Keep-Alive Panes) -->
-        <main id="tab-content-area" class="dashboard-body">
-          ${this.tabs
-            .map(
-              (tab) => `
-            <div id="tab-pane-${tab.id}" class="tab-pane" style="display: ${tab.id === this.activeTabId ? 'block' : 'none'};"></div>
-          `,
-            )
-            .join('')}
-        </main>
       </div>
     `;
 
     this.bindEvents();
-    this.renderTabBar();
+    this.bindSidebar();
     await this.renderActiveTab(summary);
   }
 
-  private renderTabBar(): void {
-    const tabBarContainer = this.container.querySelector('#tab-bar-container');
-    if (!tabBarContainer) return;
+  private bindSidebar(): void {
+    const appShell = this.container.querySelector('.app-shell') as HTMLElement | null;
+    const sidebarEl = this.container.querySelector('#sidebar') as HTMLElement | null;
+    if (!sidebarEl) return;
 
-    tabBarContainer.innerHTML = '';
-    const tabBarEl = TabBar.render({
-      tabs: this.tabs,
-      activeTabId: this.activeTabId,
-      onTabChange: async (tabId) => {
+    Sidebar.bind(sidebarEl, {
+      collapsed: this.sidebarCollapsed,
+      onSelect: async (tabId) => {
         this.activeTabId = tabId;
         await this.renderActiveTab();
       },
+      onToggleCollapse: (collapsed) => {
+        this.sidebarCollapsed = collapsed;
+        appShell?.setAttribute('data-sidebar-collapsed', collapsed ? 'true' : 'false');
+      },
     });
-
-    tabBarContainer.appendChild(tabBarEl);
   }
 
   private async renderActiveTab(summary?: DashboardSummary): Promise<void> {

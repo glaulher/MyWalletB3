@@ -42,6 +42,14 @@ describe('UI Reusable Components', () => {
     expect(appLogoSvg).toContain('width="32"');
     expect(appLogoSvg).toContain('my-logo');
     expect(appLogoSvg).toContain('app-logo-icon');
+
+    const menuSvg = Icons.menu(20);
+    expect(menuSvg).toContain('<svg');
+    expect(menuSvg).toContain('width="20"');
+
+    const closeSvg = Icons.close(20);
+    expect(closeSvg).toContain('<svg');
+    expect(closeSvg).toContain('width="20"');
   });
 
   it('Button should generate valid HTML with variants and icons', () => {

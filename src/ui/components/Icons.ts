@@ -46,6 +46,8 @@ export type IconName =
   | 'layers'
   | 'edit'
   | 'compass'
+  | 'menu'
+  | 'close'
   | 'appLogo';
 
 export class Icons {
@@ -364,6 +366,22 @@ export class Icons {
   static compass(size: number = 18, className: string = ''): string {
     return this.wrap(
       `<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>`,
+      size,
+      className,
+    );
+  }
+
+  static menu(size: number = 18, className: string = ''): string {
+    return this.wrap(
+      `<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>`,
+      size,
+      className,
+    );
+  }
+
+  static close(size: number = 18, className: string = ''): string {
+    return this.wrap(
+      `<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>`,
       size,
       className,
     );
