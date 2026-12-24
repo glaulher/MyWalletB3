@@ -170,7 +170,7 @@ export class DashboardController {
     await this.movementRepo.addAll(movementsWithBatch);
     this.invalidateCache();
 
-    const incomes = movementsWithBatch.filter((m) => m.isIncome);
+    const incomes = movementsWithBatch.filter((m) => this.incomeCalculator.isVariableIncome(m));
     const totalReceived = incomes.reduce((acc, i) => acc + i.totalValue, 0);
 
     return {

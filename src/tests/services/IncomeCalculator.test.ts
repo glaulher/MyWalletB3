@@ -116,4 +116,51 @@ describe('IncomeCalculator', () => {
     expect(metrics.assetSummaries).toEqual([]);
     expect(metrics.categoryAllocation).toEqual([]);
   });
+
+  it('should exclude fixed-income interest from proventos totals and divide averageMonthlyIncome by actual active months', () => {
+    const movements: Movement[] = [];
+    // 14 distinct active months of R$ 100,00 each = R$ 1.400,00 -> average must be R$ 100,00/month
+    for (let i = 0; i < 14; i++) {
+      const year = 2025 + Math.floor(i / 12);
+      const month = (i % 12) + 1;
+      const dateStr = `${year}-${String(month).padStart(2, '0')}-15`;
+      movements.push(
+        new Movement(
+          `fii-${i}`,
+          new Date(dateStr),
+          'Rendimento',
+          'yield',
+          'credit',
+          'HGLG11',
+          'HGLG11',
+          10,
+          10,
+          100,
+        ),
+      );
+    }
+
+    // Legacy fixed-income movement stored previously with category='yield'
+    movements.push(
+      new Movement(
+        'lca-1',
+        new Date('2026-01-05'),
+        'PAGAMENTO DE JUROS',
+        'yield',
+        'credit',
+        'LCA',
+        'LCA - 24L02170291 - BANCO ORIGINAL S/A',
+        200,
+        0.25,
+        50.98,
+      ),
+    );
+
+    const metrics = calculator.calculateMetrics(movements);
+    expect(metrics.totalReceived).toBe(1400);
+    expect(metrics.totalYields).toBe(1400);
+    expect(metrics.activeMonthsCount).toBe(14);
+    expect(metrics.averageMonthlyIncome).toBe(100);
+    expect(metrics.assetSummaries.some((a) => a.ticker === 'LCA')).toBe(false);
+  });
 });

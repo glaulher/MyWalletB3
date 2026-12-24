@@ -63,10 +63,18 @@ export class IncomeCalculator {
   private b3Parser = new B3Parser();
 
   /**
+   * Fixed-income payouts (CDB/LCI/LCA/Tesouro) are tracked in raw movements
+   * but excluded from variable-income proventos metrics.
+   */
+  isVariableIncome(movement: Movement): boolean {
+    return movement.isIncome && this.b3Parser.detectAssetType(movement.asset) !== 'fixed-income';
+  }
+
+  /**
    * Aggregates and calculates income metrics from movements and portfolio positions.
    */
   calculateMetrics(movements: Movement[], positions: ConsolidatedPosition[] = []): IncomeMetrics {
-    const incomes = movements.filter((m) => m.isIncome);
+    const incomes = movements.filter((m) => this.isVariableIncome(m));
 
     let totalYields = 0;
     let totalDividends = 0;
@@ -153,8 +161,7 @@ export class IncomeCalculator {
       });
 
     const activeMonthsCount = monthlyEvolution.length;
-    const averageMonthlyIncome =
-      activeMonthsCount > 0 ? totalReceived / Math.min(activeMonthsCount, 12) : 0;
+    const averageMonthlyIncome = activeMonthsCount > 0 ? totalReceived / activeMonthsCount : 0;
 
     // Position map for Yield on Cost calculation
     const positionMap = new Map<string, ConsolidatedPosition>();

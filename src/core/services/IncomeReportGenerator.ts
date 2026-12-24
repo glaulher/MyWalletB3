@@ -162,7 +162,10 @@ export class IncomeReportGenerator {
    */
   generateTaxIncomeReport(movements: Movement[], targetYear: number): TaxIncomeDeclarationItem[] {
     const yearMovements = movements.filter(
-      (m) => m.isIncome && m.date.getFullYear() === targetYear,
+      (m) =>
+        m.isIncome &&
+        m.date.getFullYear() === targetYear &&
+        this.parser.detectAssetType(m.asset) !== 'fixed-income',
     );
 
     const assetGroups = new Map<

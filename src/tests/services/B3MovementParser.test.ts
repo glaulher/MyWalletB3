@@ -116,4 +116,26 @@ Debito;30/05/2024;Transferência;SALDO DISPONÍVEL;XP INVESTIMENTOS CCTVM S/A;1;
     expect(movements[1].category).toBe('bonus');
     expect(movements[1].quantity).toBe(5);
   });
+
+  it('should not classify fixed-income (CDB/LCA/LCI/Tesouro) interest payments as variable-income proventos', async () => {
+    const csvContent = `Entrada/Saída;Data;Movimentação;Produto;Instituição;Quantidade;Preço unitário;Valor da Operação
+Credito;05/10/2026;PAGAMENTO DE JUROS;LCA - 24L02170291 - BANCO ORIGINAL S/A;NU INVESTIMENTOS S.A. - CTVM;200;0,2549;50,98
+Credito;02/04/2026;PAGAMENTO DE JUROS;CDB - CDB2236E4B8 - PARANA BANCO S/A;XP INVESTIMENTOS CCTVM S/A;1;75,26;75,26
+Credito;15/10/2026;Rendimento;HGLG11 - PÁTRIA LOG;XP INVESTIMENTOS CCTVM S/A;10;1,17;11,70`;
+
+    const movements = await parser.parse(csvContent);
+
+    expect(movements.length).toBe(3);
+    expect(movements[0].asset).toBe('CDB');
+    expect(movements[0].category).toBe('other');
+    expect(movements[0].isIncome).toBe(false);
+
+    expect(movements[1].asset).toBe('LCA');
+    expect(movements[1].category).toBe('other');
+    expect(movements[1].isIncome).toBe(false);
+
+    expect(movements[2].asset).toBe('HGLG11');
+    expect(movements[2].category).toBe('yield');
+    expect(movements[2].isIncome).toBe(true);
+  });
 });

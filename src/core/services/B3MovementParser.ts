@@ -124,7 +124,7 @@ export class B3MovementParser {
       const rawProduct =
         colIndices.product !== -1 ? String(row[colIndices.product] || '').trim() : '';
       const asset = this.extractTicker(rawProduct);
-      const category = this.categorizeMovement(rawType);
+      const category = this.categorizeMovement(rawType, asset);
       const institution =
         colIndices.institution !== -1 ? String(row[colIndices.institution] || '').trim() : '';
       const quantity =
@@ -218,7 +218,7 @@ export class B3MovementParser {
   /**
    * Classifies raw B3 movement description into normalized category
    */
-  categorizeMovement(rawType: string): MovementCategory {
+  categorizeMovement(rawType: string, asset?: string): MovementCategory {
     const norm = rawType
       .toLowerCase()
       .normalize('NFD')
@@ -226,6 +226,9 @@ export class B3MovementParser {
       .trim();
 
     if (norm.includes('rendimento') || norm.includes('pagamento de juros')) {
+      if (asset && this.b3Parser.detectAssetType(asset) === 'fixed-income') {
+        return 'other';
+      }
       return 'yield';
     }
     if (norm.includes('dividendo')) {

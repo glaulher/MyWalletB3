@@ -382,46 +382,44 @@ export class AppDatabase implements IDatabaseAdapter {
     });
   }
 
+  private async executeSqliteInsertChunks<T>(
+    items: T[],
+    chunkSize: number,
+    tableAndColumns: string,
+    columnsPerRow: number,
+    toParams: (item: T) => unknown[],
+  ): Promise<void> {
+    if (items.length === 0) return;
+    await AppDatabase.runWithWriteLock(async () => {
+      const db = this.tauriDb as {
+        execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
+      };
+      // Atomic single-statement INSERT OR REPLACE per chunk avoids multi-statement BEGIN/COMMIT across sqlx pool connections.
+      for (let i = 0; i < items.length; i += chunkSize) {
+        const chunk = items.slice(i, i + chunkSize);
+        const placeholders: string[] = [];
+        const params: unknown[] = [];
+        chunk.forEach((item, cIdx) => {
+          const base = cIdx * columnsPerRow;
+          const cols = Array.from({ length: columnsPerRow }, (_, k) => `$${base + k + 1}`);
+          placeholders.push(`(${cols.join(', ')})`);
+          params.push(...toParams(item));
+        });
+        await db.execute(
+          `INSERT OR REPLACE INTO ${tableAndColumns} VALUES ${placeholders.join(', ')}`,
+          params,
+        );
+      }
+    });
+  }
+
   async saveAssets(assets: Asset[]): Promise<void> {
     if (this.isTauri && this.tauriDb) {
-      return AppDatabase.runWithWriteLock(async () => {
-        const db = this.tauriDb as {
-          execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
-        };
-        if (assets.length === 0) return;
-        if (assets.length > 1) {
-          await db.execute('BEGIN TRANSACTION');
-        }
-        try {
-          const CHUNK_SIZE = 50;
-          for (let i = 0; i < assets.length; i += CHUNK_SIZE) {
-            const chunk = assets.slice(i, i + CHUNK_SIZE);
-            const placeholders: string[] = [];
-            const params: unknown[] = [];
-            chunk.forEach((asset, cIdx) => {
-              const base = cIdx * 3;
-              placeholders.push(`($${base + 1}, $${base + 2}, $${base + 3})`);
-              params.push(asset.ticker.toUpperCase(), asset.type, asset.sector || '');
-            });
-            await db.execute(
-              `INSERT OR REPLACE INTO assets (ticker, type, sector) VALUES ${placeholders.join(', ')}`,
-              params,
-            );
-          }
-          if (assets.length > 1) {
-            await db.execute('COMMIT');
-          }
-        } catch (err) {
-          if (assets.length > 1) {
-            try {
-              await db.execute('ROLLBACK');
-            } catch {
-              // ignore
-            }
-          }
-          throw err;
-        }
-      });
+      return this.executeSqliteInsertChunks(assets, 50, 'assets (ticker, type, sector)', 3, (a) => [
+        a.ticker.toUpperCase(),
+        a.type,
+        a.sector || '',
+      ]);
     }
 
     if (this.idb) {
@@ -548,57 +546,23 @@ export class AppDatabase implements IDatabaseAdapter {
 
   async saveOperations(operations: Operation[]): Promise<void> {
     if (this.isTauri && this.tauriDb) {
-      return AppDatabase.runWithWriteLock(async () => {
-        const db = this.tauriDb as {
-          execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
-        };
-        if (operations.length === 0) return;
-        if (operations.length > 1) {
-          await db.execute('BEGIN TRANSACTION');
-        }
-        try {
-          const CHUNK_SIZE = 50;
-          for (let i = 0; i < operations.length; i += CHUNK_SIZE) {
-            const chunk = operations.slice(i, i + CHUNK_SIZE);
-            const placeholders: string[] = [];
-            const params: unknown[] = [];
-            chunk.forEach((op, cIdx) => {
-              const base = cIdx * 9;
-              placeholders.push(
-                `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9})`,
-              );
-              params.push(
-                op.id,
-                op.date.toISOString(),
-                op.asset.toUpperCase(),
-                op.type,
-                op.quantity,
-                op.unitPrice,
-                op.fees,
-                op.institution || '',
-                op.batchId || null,
-              );
-            });
-            await db.execute(
-              `INSERT OR REPLACE INTO operations (id, date, asset_ticker, type, quantity, unit_price, fees, institution, batch_id)
-               VALUES ${placeholders.join(', ')}`,
-              params,
-            );
-          }
-          if (operations.length > 1) {
-            await db.execute('COMMIT');
-          }
-        } catch (err) {
-          if (operations.length > 1) {
-            try {
-              await db.execute('ROLLBACK');
-            } catch {
-              // ignore
-            }
-          }
-          throw err;
-        }
-      });
+      return this.executeSqliteInsertChunks(
+        operations,
+        50,
+        'operations (id, date, asset_ticker, type, quantity, unit_price, fees, institution, batch_id)',
+        9,
+        (op) => [
+          op.id,
+          op.date.toISOString(),
+          op.asset.toUpperCase(),
+          op.type,
+          op.quantity,
+          op.unitPrice,
+          op.fees,
+          op.institution || '',
+          op.batchId || null,
+        ],
+      );
     }
 
     if (this.idb) {
@@ -710,60 +674,26 @@ export class AppDatabase implements IDatabaseAdapter {
 
   async saveMovements(movements: Movement[]): Promise<void> {
     if (this.isTauri && this.tauriDb) {
-      return AppDatabase.runWithWriteLock(async () => {
-        const db = this.tauriDb as {
-          execute: (sql: string, bindParams?: unknown[]) => Promise<unknown>;
-        };
-        if (movements.length === 0) return;
-        if (movements.length > 1) {
-          await db.execute('BEGIN TRANSACTION');
-        }
-        try {
-          const CHUNK_SIZE = 40;
-          for (let i = 0; i < movements.length; i += CHUNK_SIZE) {
-            const chunk = movements.slice(i, i + CHUNK_SIZE);
-            const placeholders: string[] = [];
-            const params: unknown[] = [];
-            chunk.forEach((mov, cIdx) => {
-              const base = cIdx * 12;
-              placeholders.push(
-                `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10}, $${base + 11}, $${base + 12})`,
-              );
-              params.push(
-                mov.id,
-                mov.date.toISOString(),
-                mov.movementType,
-                mov.category,
-                mov.direction,
-                mov.asset.toUpperCase(),
-                mov.rawProduct,
-                mov.quantity,
-                mov.unitPrice,
-                mov.totalValue,
-                mov.institution || '',
-                mov.batchId || null,
-              );
-            });
-            await db.execute(
-              `INSERT OR REPLACE INTO movements (id, date, movement_type, category, direction, asset_ticker, raw_product, quantity, unit_price, total_value, institution, batch_id)
-               VALUES ${placeholders.join(', ')}`,
-              params,
-            );
-          }
-          if (movements.length > 1) {
-            await db.execute('COMMIT');
-          }
-        } catch (err) {
-          if (movements.length > 1) {
-            try {
-              await db.execute('ROLLBACK');
-            } catch {
-              // ignore
-            }
-          }
-          throw err;
-        }
-      });
+      return this.executeSqliteInsertChunks(
+        movements,
+        40,
+        'movements (id, date, movement_type, category, direction, asset_ticker, raw_product, quantity, unit_price, total_value, institution, batch_id)',
+        12,
+        (mov) => [
+          mov.id,
+          mov.date.toISOString(),
+          mov.movementType,
+          mov.category,
+          mov.direction,
+          mov.asset.toUpperCase(),
+          mov.rawProduct,
+          mov.quantity,
+          mov.unitPrice,
+          mov.totalValue,
+          mov.institution || '',
+          mov.batchId || null,
+        ],
+      );
     }
 
     if (this.idb) {

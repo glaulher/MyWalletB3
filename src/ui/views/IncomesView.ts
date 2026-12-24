@@ -85,13 +85,18 @@ export class IncomesView {
 
     // Available years from movements
     const years = Array.from(
-      new Set(allMovements.filter((m) => m.isIncome).map((m) => m.date.getFullYear())),
+      new Set(
+        allMovements
+          .filter((m) => this.incomeCalculator.isVariableIncome(m))
+          .map((m) => m.date.getFullYear()),
+      ),
     ).sort((a, b) => b - a);
 
     // Apply filters for detailed transaction table
     const filteredMovements = allMovements
       .filter((m) => {
-        if (!m.isIncome && this.filterCategory !== 'all' && this.filterCategory !== 'other') {
+        const isVarIncome = this.incomeCalculator.isVariableIncome(m);
+        if (!isVarIncome && this.filterCategory !== 'all' && this.filterCategory !== 'other') {
           return false;
         }
 
@@ -104,8 +109,8 @@ export class IncomesView {
           this.filterCategory === 'all'
             ? true
             : this.filterCategory === 'other'
-              ? !m.isIncome
-              : m.category === this.filterCategory;
+              ? !isVarIncome
+              : isVarIncome && m.category === this.filterCategory;
 
         const matchYear =
           this.filterYear === 'all' ? true : m.date.getFullYear() === parseInt(this.filterYear, 10);
@@ -160,7 +165,7 @@ export class IncomesView {
             title: 'Total em Proventos',
             icon: Icons.coins(18, 'text-success'),
             value: `R$ ${metrics.totalReceived.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-            subtext: `${allMovements.filter((m) => m.isIncome).length} pagamentos creditados`,
+            subtext: `${allMovements.filter((m) => this.incomeCalculator.isVariableIncome(m)).length} pagamentos creditados`,
           })}
           ${KpiCard.generateHtml({
             title: 'Rendimentos de FIIs',
@@ -583,7 +588,9 @@ export class IncomesView {
             );
             await this.movementRepo.saveBatch(batch);
             await this.movementRepo.addAll(taggedMovements);
-            const incomes = taggedMovements.filter((m) => m.isIncome);
+            const incomes = taggedMovements.filter((m) =>
+              this.incomeCalculator.isVariableIncome(m),
+            );
             totalImported += incomes.length;
             totalReceived += incomes.reduce((acc, inc) => acc + inc.totalValue, 0);
           }
