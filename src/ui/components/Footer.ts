@@ -19,13 +19,6 @@ export class Footer {
             </p>
             <p class="footer-email">glaulher.developer@gmail.com</p>
           </div>
-
-          <div>
-            <span class="footer-status-pill">
-              <span class="footer-status-dot"></span>
-              100% Local · SQLite
-            </span>
-          </div>
         </div>
       </footer>
     `;

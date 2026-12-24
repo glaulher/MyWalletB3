@@ -917,7 +917,7 @@ option {
 }
 
 .footer-info {
-  text-align: center;
+  text-align: right;
 }
 
 .footer-credit {
@@ -934,37 +934,6 @@ option {
   color: #64748b;
   font-size: 12px;
   margin-top: 4px;
-}
-
-.footer-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background-color: rgba(59, 130, 246, 0.1);
-  color: #93c5fd;
-  padding: 8px 14px;
-  border-radius: 12px;
-  font-size: 13px;
-  border: 1px solid rgba(59, 130, 246, 0.2);
-  white-space: nowrap;
-}
-
-.footer-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 9999px;
-  background-color: #34d399;
-  animation: footerPulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-
-@keyframes footerPulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
 }
 
 @media (max-width: 768px) {
@@ -993,6 +962,10 @@ option {
   .app-footer-inner {
     padding: 20px 16px;
     flex-direction: column;
+    text-align: center;
+  }
+
+  .footer-info {
     text-align: center;
   }
 
