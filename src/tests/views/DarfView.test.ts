@@ -144,9 +144,16 @@ describe('DarfView payment buttons', () => {
     );
     await view.render();
 
-    // Initially 03/2026 has R$ 47,00 due (40 + 7 accumulated from 02/2026)
+    // Initially 03/2026 has R$ 47,00 due (40 + 7 accumulated from 02/2026), gross profit 500 + 35 + 200 = 735
     expect(mock.container.innerHTML).toContain('R$ 47,00');
     expect(mock.container.innerHTML).toContain('1 meses com imposto a pagar');
+    expect(mock.container.innerHTML).toMatch(
+      /Total de Imposto Pago[\s\S]*?<div class="kpi-value">R\$\s*0,00<\/div>/,
+    );
+    expect(mock.container.innerHTML).toMatch(
+      /Lucro Líquido \(Pós-IR\)[\s\S]*?<div class="kpi-value">R\$\s*688,00<\/div>/,
+    );
+    expect(mock.container.innerHTML).toContain('Bruto R$ 735,00 − Imposto R$ 47,00');
 
     // Only 03/2026 (>= R$ 10,00) has a button; 01/2026 and 02/2026 (< R$ 10,00) do not
     const initialButtons = mock.getButtons();
@@ -157,7 +164,7 @@ describe('DarfView payment buttons', () => {
     expect(initialButtons[0].text).toBe('Pagar');
     expect(initialButtons[0].dataset.paid).toBe('false');
 
-    // Click 03/2026 (R$ 47,00 due) -> turns green 'Pago' and final tax due drops to R$ 0,00
+    // Click 03/2026 (R$ 47,00 due) -> turns green 'Pago' and final tax due drops to R$ 0,00 while paid rises to R$ 47,00
     await mock.clickMonth('03/2026');
     const afterPaid = mock.getButtons();
     expect(afterPaid[0].className).toContain('btn-selected');
@@ -169,8 +176,15 @@ describe('DarfView payment buttons', () => {
     expect(mock.container.innerHTML).toMatch(
       /Total de Imposto Devido[\s\S]*?<div class="kpi-value">R\$\s*0,00<\/div>/,
     );
+    expect(mock.container.innerHTML).toMatch(
+      /Total de Imposto Pago[\s\S]*?<div class="kpi-value">R\$\s*47,00<\/div>/,
+    );
+    expect(mock.container.innerHTML).toContain('1 competência paga');
+    expect(mock.container.innerHTML).toMatch(
+      /Lucro Líquido \(Pós-IR\)[\s\S]*?<div class="kpi-value">R\$\s*688,00<\/div>/,
+    );
 
-    // Click 03/2026 again -> toggles back to light-red 'Pagar' and R$ 47,00 due
+    // Click 03/2026 again -> toggles back to light-red 'Pagar', paid returns to R$ 0,00, due returns to R$ 47,00
     await mock.clickMonth('03/2026');
     const afterRevert = mock.getButtons();
     expect(afterRevert[0].className).toContain('btn-danger');
@@ -178,6 +192,9 @@ describe('DarfView payment buttons', () => {
     expect(afterRevert[0].dataset.paid).toBe('false');
     expect(mock.container.innerHTML).toMatch(
       /Total de Imposto Devido[\s\S]*?<div class="kpi-value">R\$\s*47,00<\/div>/,
+    );
+    expect(mock.container.innerHTML).toMatch(
+      /Total de Imposto Pago[\s\S]*?<div class="kpi-value">R\$\s*0,00<\/div>/,
     );
   });
 

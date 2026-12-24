@@ -93,6 +93,19 @@ function noPenaltyBreakdown(darf: Darf): DarfOverdueBreakdown {
   };
 }
 
+function grossProfitOf(darf: Darf): number {
+  return (
+    darf.stockProfit +
+    darf.dayTradeProfit +
+    darf.optionProfit +
+    darf.unitProfit +
+    darf.bdrProfit +
+    darf.etfProfit +
+    darf.fiiProfit +
+    darf.fiInfraProfit
+  );
+}
+
 function summarizeDarfView(
   darfs: Darf[],
   breakdowns: DarfOverdueBreakdown[],
@@ -101,16 +114,20 @@ function summarizeDarfView(
   let totalTaxDue = 0;
   let totalPenalty = 0;
   let paidTaxTotal = 0;
+  let paidMonthsCount = 0;
+  let totalGrossProfit = 0;
   let monthsWithTax = 0;
   let monthsWithWarnings = 0;
 
   for (let i = 0; i < darfs.length; i++) {
     const darf = darfs[i];
     const isPaid = paidMonths.has(darf.monthYear);
+    totalGrossProfit += grossProfitOf(darf);
     if (darf.warnings.length > 0) monthsWithWarnings++;
 
     if (isPaid) {
       paidTaxTotal += darf.taxDue;
+      paidMonthsCount++;
     } else {
       totalTaxDue += breakdowns[i].totalUpdated;
       totalPenalty += breakdowns[i].fineAmount + breakdowns[i].interestAmount;
@@ -118,10 +135,16 @@ function summarizeDarfView(
     }
   }
 
+  const totalTaxDeducted = paidTaxTotal + totalTaxDue;
+  const netProfitAfterTax = totalGrossProfit - totalTaxDeducted;
   const latestDarf = darfs[0] ?? null;
   return {
     totalTaxDue,
     taxDueSubtext: buildTaxDueSubtext(monthsWithTax, totalPenalty, paidTaxTotal),
+    paidTaxTotal,
+    paidTaxSubtext: `${paidMonthsCount} ${paidMonthsCount === 1 ? 'competência paga' : 'competências pagas'}`,
+    netProfitAfterTax,
+    netProfitSubtext: `Bruto ${money(totalGrossProfit)} − Imposto ${money(totalTaxDeducted)}`,
     accumulatedLoss: latestDarf?.totalLossesCarriedOver ?? 0,
     accumulatedDarf: latestDarf?.taxAccumulated ?? 0,
     monthsWithWarnings,
@@ -177,8 +200,17 @@ export class DarfView {
         : noPenaltyBreakdown(d),
     );
 
-    const { totalTaxDue, taxDueSubtext, accumulatedLoss, accumulatedDarf, monthsWithWarnings } =
-      summarizeDarfView(darfs, breakdowns, paidMonths);
+    const {
+      totalTaxDue,
+      taxDueSubtext,
+      paidTaxTotal,
+      paidTaxSubtext,
+      netProfitAfterTax,
+      netProfitSubtext,
+      accumulatedLoss,
+      accumulatedDarf,
+      monthsWithWarnings,
+    } = summarizeDarfView(darfs, breakdowns, paidMonths);
 
     const overdueNoticeBanner =
       overdueUnpaidDarfs.length > 0 && !penaltiesEnabled
@@ -206,6 +238,21 @@ export class DarfView {
             icon: Icons.dollarSign(18),
             value: money(totalTaxDue),
             subtext: taxDueSubtext,
+          })}
+          ${KpiCard.generateHtml({
+            title: 'Total de Imposto Pago',
+            icon: Icons.check(18, 'text-success'),
+            value: money(paidTaxTotal),
+            subtext: paidTaxSubtext,
+          })}
+          ${KpiCard.generateHtml({
+            title: 'Lucro Líquido (Pós-IR)',
+            icon:
+              netProfitAfterTax >= 0
+                ? Icons.trendingUp(18, 'text-success')
+                : Icons.trendingDown(18, 'text-danger'),
+            value: money(netProfitAfterTax),
+            subtext: netProfitSubtext,
           })}
           ${KpiCard.generateHtml({
             title: 'Meses com Venda',
