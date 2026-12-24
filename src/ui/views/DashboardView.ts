@@ -3,6 +3,7 @@ import {
   DashboardSummary,
 } from '../../core/controllers/DashboardController.ts';
 import { Sidebar, SidebarItem } from '../components/Sidebar.ts';
+import { Footer } from '../components/Footer.ts';
 import { Button } from '../components/Button.ts';
 import { Banner } from '../components/Banner.ts';
 import { Icons } from '../components/Icons.ts';
@@ -117,6 +118,8 @@ export class DashboardView {
               .join('')}
           </main>
         </div>
+
+        ${Footer.generateHtml()}
       </div>
     `;
 
