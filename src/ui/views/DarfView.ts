@@ -125,7 +125,7 @@ export class DarfView {
               ? `<div class="chart-empty" style="padding: 32px;">Nenhuma operação de venda registrada para apuração de imposto.</div>`
               : `
             <div class="table-responsive">
-              <table class="data-table">
+              <table class="data-table darf-table">
                 <thead>
                   <tr>
                     <th>Mês/Ano</th>
