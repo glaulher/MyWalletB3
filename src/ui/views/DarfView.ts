@@ -67,7 +67,7 @@ function buildTaxAmountCell(darf: Darf, isPaid: boolean, breakdown: DarfOverdueB
 }
 
 function isPastDueUnpaid(darf: Darf, paidMonths: Set<string>, today: Date): boolean {
-  if (darf.taxDue <= 0 || paidMonths.has(darf.monthYear) || !darf.dueDate) {
+  if (darf.taxDue < 10 || paidMonths.has(darf.monthYear) || !darf.dueDate) {
     return false;
   }
   const todayDay = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
@@ -326,11 +326,14 @@ export class DarfView {
 
     const taxAmount = buildTaxAmountCell(darf, isPaid, breakdown);
 
-    const paymentCell = `<button type="button" class="btn btn-small ${isPaid ? 'btn-selected' : 'btn-danger'} btn-darf-pay"
+    const paymentCell =
+      darf.taxDue >= 10
+        ? `<button type="button" class="btn btn-small ${isPaid ? 'btn-selected' : 'btn-danger'} btn-darf-pay"
       data-month="${darf.monthYear}" data-paid="${isPaid}"
       title="${isPaid ? 'Desmarcar este DARF como pago' : 'Marcar este DARF como pago'}">
       ${isPaid ? 'Pago' : 'Pagar'}
-    </button>`;
+    </button>`
+        : '<span class="text-muted">—</span>';
     const dueDateStr = darf.dueDate
       ? `${String(darf.dueDate.getDate()).padStart(2, '0')}/${String(darf.dueDate.getMonth() + 1).padStart(2, '0')}/${darf.dueDate.getFullYear()}`
       : '-';
