@@ -71,13 +71,15 @@ export class PortfolioView {
   private selectedCategory: PortfolioCategoryKey = 'all';
   private lastSummary: DashboardSummary | null = null;
   private expandedCategories: Set<string> = new Set();
-  private quoteService = new MarketQuoteService();
+  private quoteService: MarketQuoteService;
   private quotes: Record<string, MarketQuote> = {};
   private isUpdatingQuotes = false;
   private lastFetchTime: Date | null = null;
+  private lastFetchError: string | null = null;
 
-  constructor(container: HTMLElement) {
+  constructor(container: HTMLElement, quoteService = new MarketQuoteService()) {
     this.container = container;
+    this.quoteService = quoteService;
   }
 
   render(summary: DashboardSummary): void {
@@ -143,15 +145,9 @@ export class PortfolioView {
         <!-- Quotes Action Bar -->
         <div class="quotes-action-bar">
           <div class="quotes-status-info">
-            <span class="quotes-status-dot ${this.isUpdatingQuotes ? 'updating' : hasAnyQuote ? 'online' : 'offline'}"></span>
+            <span class="quotes-status-dot ${this.isUpdatingQuotes ? 'updating' : hasAnyQuote && !this.lastFetchError ? 'online' : 'offline'}"></span>
             <span>
-              ${
-                this.isUpdatingQuotes
-                  ? '<strong>Buscando cotações em tempo real na B3 via Yahoo Finance...</strong>'
-                  : hasAnyQuote
-                    ? `Cotações ativas (${quotesCount} ativos) • Atualizado ${this.lastFetchTime ? `às ${this.lastFetchTime.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'via Yahoo Finance / Cache'}`
-                    : 'Cotações em tempo real não carregadas. Clique em "Atualizar Cotações" para sincronizar com a B3.'
-              }
+              ${this.renderQuoteStatusText(hasAnyQuote, quotesCount)}
             </span>
           </div>
           <div class="quotes-actions">
@@ -506,6 +502,22 @@ export class PortfolioView {
     }
   }
 
+  private renderQuoteStatusText(hasAnyQuote: boolean, quotesCount: number): string {
+    if (this.isUpdatingQuotes) {
+      return '<strong>Buscando cotações em tempo real na B3 via Yahoo Finance...</strong>';
+    }
+    if (this.lastFetchError) {
+      return `<span class="loss-val">${escapeHtml(this.lastFetchError)}</span>`;
+    }
+    if (hasAnyQuote) {
+      const updatedSuffix = this.lastFetchTime
+        ? `às ${this.lastFetchTime.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+        : 'via Yahoo Finance / Cache';
+      return `Cotações ativas (${quotesCount} ativos) • Atualizado ${updatedSuffix}`;
+    }
+    return 'Cotações em tempo real não carregadas. Clique em "Atualizar Cotações" para sincronizar com a B3.';
+  }
+
   private bindEvents(
     categoryStats: Array<
       CategoryConfig & {
@@ -522,15 +534,30 @@ export class PortfolioView {
       if (this.isUpdatingQuotes) return;
 
       this.isUpdatingQuotes = true;
+      this.lastFetchError = null;
       this.render(summary);
 
       try {
         const tickers = summary.positions.map((p) => p.ticker);
-        await this.quoteService.fetchQuotes(tickers);
+        const batch = await this.quoteService.fetchQuotesDetailed(tickers);
         this.quotes = this.quoteService.getCachedQuotes();
-        this.lastFetchTime = new Date();
+
+        if (batch.freshCount > 0) {
+          this.lastFetchTime = new Date();
+        }
+
+        if (tickers.length > 0 && batch.freshCount === 0) {
+          this.lastFetchError =
+            'Falha ao atualizar cotações via Yahoo Finance. Verifique a conexão e tente novamente.';
+        } else if (batch.failedTickers.length > 0) {
+          const preview = batch.failedTickers.slice(0, 4).join(', ');
+          const extra = batch.failedTickers.length > 4 ? '...' : '';
+          this.lastFetchError = `Atualização parcial (${batch.freshCount}/${tickers.length}). Sem resposta Yahoo para: ${preview}${extra}`;
+        }
       } catch (err) {
         console.error('Failed to update market quotes:', err);
+        this.lastFetchError =
+          'Falha ao atualizar cotações via Yahoo Finance. Verifique a conexão e tente novamente.';
       } finally {
         this.isUpdatingQuotes = false;
         this.render(summary);

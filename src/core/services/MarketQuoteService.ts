@@ -23,9 +23,39 @@ export interface PositionMarketResult {
   quote?: MarketQuote;
 }
 
+export type TauriYahooInvoker = (symbol: string) => Promise<unknown>;
+
+export interface QuoteStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export interface QuoteBatchResult {
+  quotes: Record<string, MarketQuote>;
+  freshCount: number;
+  failedTickers: string[];
+}
+
+async function defaultTauriYahooInvoker(symbol: string): Promise<unknown> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<unknown>('fetch_yahoo_chart_raw', { symbol });
+}
+
 export class MarketQuoteService {
   private static CACHE_KEY = 'mywalletb3_market_quotes';
   private static BRAPI_TOKEN_KEY = 'mywalletb3_brapi_token';
+
+  constructor(
+    private tauriInvoker: TauriYahooInvoker = defaultTauriYahooInvoker,
+    private forceTauriDesktop?: boolean,
+    private storage?: QuoteStorage,
+  ) {}
+
+  private resolveStorage(): QuoteStorage | null {
+    if (this.storage) return this.storage;
+    if (typeof localStorage !== 'undefined') return localStorage;
+    return null;
+  }
 
   /**
    * Parses Yahoo Finance chart API response (format from /v8/finance/chart/{ticker}.SA)
@@ -139,6 +169,74 @@ export class MarketQuoteService {
     }
   }
 
+  private isDesktopRuntime(): boolean {
+    return (
+      this.forceTauriDesktop ??
+      (typeof window !== 'undefined' &&
+        (window.location.protocol === 'tauri:' ||
+          window.location.hostname === 'tauri.localhost' ||
+          '__TAURI_INTERNALS__' in window))
+    );
+  }
+
+  private async fetchFromEndpoint(
+    url: string,
+    cleanTicker: string,
+    fetchFn: typeof fetch,
+  ): Promise<MarketQuote | null> {
+    try {
+      const response = await fetchFn(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) return null;
+
+      const data = await response.json();
+      return url.includes('brapi.dev')
+        ? MarketQuoteService.parseBrapiResponse(data, cleanTicker)
+        : MarketQuoteService.parseYahooResponse(data, cleanTicker);
+    } catch {
+      return null;
+    }
+  }
+
+  private async fetchSingleLiveQuote(
+    cleanTicker: string,
+    fetchFn: typeof fetch,
+  ): Promise<MarketQuote | null> {
+    const b3Symbol = `${cleanTicker}.SA`;
+    const endpoints: string[] = [];
+
+    if (this.isDesktopRuntime()) {
+      try {
+        const data = await this.tauriInvoker(b3Symbol);
+        const parsed = MarketQuoteService.parseYahooResponse(data, cleanTicker);
+        if (parsed) return parsed;
+      } catch {
+        // Fall through to optional Brapi mirror if configured
+      }
+    } else {
+      endpoints.push(
+        `/api/yahoo1/v8/finance/chart/${b3Symbol}?interval=1d&range=1d`,
+        `/api/yahoo2/v8/finance/chart/${b3Symbol}?interval=1d&range=1d`,
+        `https://query1.finance.yahoo.com/v8/finance/chart/${b3Symbol}?interval=1d&range=1d`,
+        `https://query2.finance.yahoo.com/v8/finance/chart/${b3Symbol}?interval=1d&range=1d`,
+      );
+    }
+
+    const brapiToken = this.getBrapiToken();
+    if (brapiToken) {
+      endpoints.push(`https://brapi.dev/api/quote/${cleanTicker}?token=${brapiToken}`);
+    }
+
+    for (const url of endpoints) {
+      const parsed = await this.fetchFromEndpoint(url, cleanTicker, fetchFn);
+      if (parsed) return parsed;
+    }
+
+    return null;
+  }
+
   /**
    * Fetches updated quote for a single asset, with multi-mirror failover
    */
@@ -147,74 +245,58 @@ export class MarketQuoteService {
     fetchFn: typeof fetch = typeof window !== 'undefined' ? window.fetch.bind(window) : fetch,
   ): Promise<MarketQuote | null> {
     const cleanTicker = ticker.toUpperCase().trim().replace(/\.SA$/, '');
-    const b3Symbol = `${cleanTicker}.SA`;
+    const live = await this.fetchSingleLiveQuote(cleanTicker, fetchFn);
+    if (live) return live;
 
-    // In Tauri desktop production, there is no Vite proxy; direct HTTPS mirrors are used directly.
-    const isTauriDesktop =
-      typeof window !== 'undefined' &&
-      (window.location.protocol === 'tauri:' ||
-        window.location.hostname === 'tauri.localhost' ||
-        '__TAURI_INTERNALS__' in window);
-
-    // Ordered list of candidate endpoints
-    const endpoints = isTauriDesktop
-      ? [
-          `https://query1.finance.yahoo.com/v8/finance/chart/${b3Symbol}?interval=1d&range=1d`,
-          `https://query2.finance.yahoo.com/v8/finance/chart/${b3Symbol}?interval=1d&range=1d`,
-        ]
-      : [
-          `/api/yahoo1/v8/finance/chart/${b3Symbol}?interval=1d&range=1d`,
-          `/api/yahoo2/v8/finance/chart/${b3Symbol}?interval=1d&range=1d`,
-          `https://query1.finance.yahoo.com/v8/finance/chart/${b3Symbol}?interval=1d&range=1d`,
-          `https://query2.finance.yahoo.com/v8/finance/chart/${b3Symbol}?interval=1d&range=1d`,
-        ];
-
-    // Optional Brapi endpoint if token is present
-    const brapiToken = this.getBrapiToken();
-    if (brapiToken) {
-      endpoints.push(`https://brapi.dev/api/quote/${cleanTicker}?token=${brapiToken}`);
-    }
-
-    for (const url of endpoints) {
-      try {
-        const response = await fetchFn(url, {
-          method: 'GET',
-          headers: {
-            Accept: 'application/json',
-          },
-        });
-
-        if (!response.ok) {
-          continue;
-        }
-
-        const data = await response.json();
-
-        // Check if Brapi
-        if (url.includes('brapi.dev')) {
-          const parsed = MarketQuoteService.parseBrapiResponse(data, cleanTicker);
-          if (parsed) return parsed;
-        } else {
-          // Yahoo
-          const parsed = MarketQuoteService.parseYahooResponse(data, cleanTicker);
-          if (parsed) return parsed;
-        }
-      } catch {
-        // Try next mirror
-        continue;
-      }
-    }
-
-    // If network failed, fall back to cached quote
+    // If network failed, fall back to cached quote without mutating storage
     const cached = this.getCachedQuote(cleanTicker);
-    if (cached) {
-      return {
-        ...cached,
-        source: 'cache',
-      };
+    return cached ? { ...cached, source: 'cache' } : null;
+  }
+
+  /**
+   * Fetches quotes for an array of tickers with batch reporting and safe cache updates
+   */
+  async fetchQuotesDetailed(
+    tickers: string[],
+    concurrency = 5,
+    fetchFn: typeof fetch = typeof window !== 'undefined' ? window.fetch.bind(window) : fetch,
+  ): Promise<QuoteBatchResult> {
+    const quotes: Record<string, MarketQuote> = {};
+    const freshQuotes: Record<string, MarketQuote> = {};
+    const failedTickers: string[] = [];
+    const uniqueTickers = Array.from(
+      new Set(tickers.map((t) => t.toUpperCase().trim().replace(/\.SA$/, ''))),
+    ).filter(Boolean);
+
+    for (let i = 0; i < uniqueTickers.length; i += concurrency) {
+      const slice = uniqueTickers.slice(i, i + concurrency);
+      await Promise.allSettled(
+        slice.map(async (ticker) => {
+          const live = await this.fetchSingleLiveQuote(ticker, fetchFn);
+          if (live) {
+            freshQuotes[ticker] = live;
+            quotes[ticker] = live;
+            return;
+          }
+
+          failedTickers.push(ticker);
+          const cached = this.getCachedQuote(ticker);
+          if (cached) {
+            quotes[ticker] = { ...cached, source: 'cache' };
+          }
+        }),
+      );
     }
 
-    return null;
+    if (Object.keys(freshQuotes).length > 0) {
+      this.saveQuotesToCache(freshQuotes);
+    }
+
+    return {
+      quotes,
+      freshCount: Object.keys(freshQuotes).length,
+      failedTickers,
+    };
   }
 
   /**
@@ -225,27 +307,8 @@ export class MarketQuoteService {
     concurrency = 5,
     fetchFn: typeof fetch = typeof window !== 'undefined' ? window.fetch.bind(window) : fetch,
   ): Promise<Record<string, MarketQuote>> {
-    const results: Record<string, MarketQuote> = {};
-    const uniqueTickers = Array.from(new Set(tickers.map((t) => t.toUpperCase().trim())));
-
-    for (let i = 0; i < uniqueTickers.length; i += concurrency) {
-      const slice = uniqueTickers.slice(i, i + concurrency);
-      const batchPromises = slice.map(async (ticker) => {
-        const quote = await this.fetchQuote(ticker, fetchFn);
-        if (quote) {
-          results[ticker] = quote;
-        }
-      });
-
-      await Promise.allSettled(batchPromises);
-    }
-
-    // Save all retrieved quotes to persistent cache
-    if (Object.keys(results).length > 0) {
-      this.saveQuotesToCache(results);
-    }
-
-    return results;
+    const result = await this.fetchQuotesDetailed(tickers, concurrency, fetchFn);
+    return result.quotes;
   }
 
   /**
@@ -292,20 +355,22 @@ export class MarketQuoteService {
    * Local storage cache management
    */
   saveQuotesToCache(newQuotes: Record<string, MarketQuote>): void {
-    if (typeof localStorage === 'undefined') return;
+    const store = this.resolveStorage();
+    if (!store) return;
     try {
       const existing = this.getCachedQuotes();
       const merged = { ...existing, ...newQuotes };
-      localStorage.setItem(MarketQuoteService.CACHE_KEY, JSON.stringify(merged));
+      store.setItem(MarketQuoteService.CACHE_KEY, JSON.stringify(merged));
     } catch {
       // Ignored if storage full or restricted
     }
   }
 
   getCachedQuotes(): Record<string, MarketQuote> {
-    if (typeof localStorage === 'undefined') return {};
+    const store = this.resolveStorage();
+    if (!store) return {};
     try {
-      const raw = localStorage.getItem(MarketQuoteService.CACHE_KEY);
+      const raw = store.getItem(MarketQuoteService.CACHE_KEY);
       if (!raw) return {};
       return JSON.parse(raw) as Record<string, MarketQuote>;
     } catch {
@@ -337,13 +402,15 @@ export class MarketQuoteService {
   }
 
   saveBrapiToken(token: string): void {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(MarketQuoteService.BRAPI_TOKEN_KEY, token.trim());
+    const store = this.resolveStorage();
+    if (!store) return;
+    store.setItem(MarketQuoteService.BRAPI_TOKEN_KEY, token.trim());
   }
 
   getBrapiToken(): string | null {
-    if (typeof localStorage !== 'undefined') {
-      const stored = localStorage.getItem(MarketQuoteService.BRAPI_TOKEN_KEY);
+    const store = this.resolveStorage();
+    if (store) {
+      const stored = store.getItem(MarketQuoteService.BRAPI_TOKEN_KEY);
       if (stored) return stored;
     }
     try {

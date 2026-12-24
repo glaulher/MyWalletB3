@@ -160,4 +160,66 @@ describe('MarketQuoteService', () => {
     expect(quote!.price).toBe(42.0);
     expect(callCount).toBe(2);
   });
+
+  it('should use Tauri backend command instead of CORS-blocked Yahoo fetch when in Tauri desktop', async () => {
+    const invokedSymbols: string[] = [];
+    const mockTauriInvoker = async (symbol: string) => {
+      invokedSymbols.push(symbol);
+      return {
+        chart: {
+          result: [
+            {
+              meta: {
+                symbol,
+                regularMarketPrice: 41.04,
+                regularMarketChangePercent: 0.59,
+                chartPreviousClose: 40.8,
+              },
+            },
+          ],
+          error: null,
+        },
+      };
+    };
+
+    let webFetchCalled = false;
+    const mockFetch = async () => {
+      webFetchCalled = true;
+      throw new Error('CORS blocked');
+    };
+
+    const service = new MarketQuoteService(mockTauriInvoker, true);
+    const quote = await service.fetchQuote('PETR4', mockFetch as unknown as typeof fetch);
+
+    expect(invokedSymbols).toEqual(['PETR4.SA']);
+    expect(webFetchCalled).toBe(false);
+    expect(quote).not.toBeNull();
+    expect(quote!.price).toBe(41.04);
+    expect(quote!.previousClose).toBe(40.8);
+    expect(quote!.source).toBe('yahoo');
+  });
+
+  it('should preserve existing manual/cached quote and report failed tickers when fetchQuotesDetailed fails', async () => {
+    const store = new Map<string, string>();
+    const memoryStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+    const failingTauriInvoker = async () => {
+      throw new Error('HTTP 429');
+    };
+    const service = new MarketQuoteService(failingTauriInvoker, true, memoryStorage);
+    service.saveManualQuote('PETR4', 39.5);
+
+    const batch = await service.fetchQuotesDetailed(['PETR4', 'VALE3'], 5, (async () => {
+      throw new Error('No web fetch');
+    }) as unknown as typeof fetch);
+
+    expect(batch.freshCount).toBe(0);
+    expect(batch.failedTickers).toEqual(['PETR4', 'VALE3']);
+    expect(service.getCachedQuote('PETR4')?.source).toBe('manual');
+    expect(service.getCachedQuote('PETR4')?.price).toBe(39.5);
+  });
 });

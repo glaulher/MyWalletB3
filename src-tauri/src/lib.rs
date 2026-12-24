@@ -19,9 +19,84 @@ pub struct RawFundamentusRow {
     pub revenue_growth_5y: String,
 }
 
+const DESKTOP_USER_AGENT: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const YAHOO_HOSTS: [&str; 2] = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
+
+pub struct YahooHttpClient(pub reqwest::Client);
+
+pub fn sanitize_yahoo_symbol(raw: &str) -> Result<String, String> {
+    let normalized = raw.trim().to_uppercase();
+    if normalized.is_empty()
+        || normalized.len() > 20
+        || !normalized
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '=')
+    {
+        return Err(format!("Invalid ticker symbol: {}", raw));
+    }
+    Ok(normalized)
+}
+
+pub fn build_yahoo_chart_url(host: &str, symbol: &str) -> String {
+    format!(
+        "https://{}/v8/finance/chart/{}?interval=1d&range=1d",
+        host, symbol
+    )
+}
+
 #[tauri::command]
 fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
+}
+
+#[tauri::command]
+async fn fetch_yahoo_chart_raw(
+    symbol: String,
+    client: tauri::State<'_, YahooHttpClient>,
+) -> Result<serde_json::Value, String> {
+    let clean_symbol = sanitize_yahoo_symbol(&symbol)?;
+    let mut last_err = String::from("No Yahoo endpoints responded");
+
+    for host in YAHOO_HOSTS {
+        let url = build_yahoo_chart_url(host, &clean_symbol);
+        let response = match client
+            .0
+            .get(&url)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                last_err = format!("{} request failed: {}", host, err);
+                continue;
+            }
+        };
+
+        if !response.status().is_success() {
+            last_err = format!("{} returned HTTP {}", host, response.status());
+            continue;
+        }
+
+        let body = match response.text().await {
+            Ok(text) => text,
+            Err(err) => {
+                last_err = format!("{} body read failed: {}", host, err);
+                continue;
+            }
+        };
+
+        match serde_json::from_str::<serde_json::Value>(&body) {
+            Ok(json) => return Ok(json),
+            Err(err) => {
+                last_err = format!("{} invalid JSON: {}", host, err);
+                continue;
+            }
+        }
+    }
+
+    Err(last_err)
 }
 
 #[tauri::command]
@@ -135,14 +210,37 @@ mod tests {
             .expect_err("empty table should fail");
         assert!(err.contains("No fundamental rows extracted"));
     }
+
+    #[test]
+    fn sanitizes_and_builds_yahoo_chart_url() {
+        let sym = sanitize_yahoo_symbol(" petr4.sa ").expect("valid ticker");
+        assert_eq!(sym, "PETR4.SA");
+        assert_eq!(
+            build_yahoo_chart_url("query1.finance.yahoo.com", &sym),
+            "https://query1.finance.yahoo.com/v8/finance/chart/PETR4.SA?interval=1d&range=1d"
+        );
+        assert!(sanitize_yahoo_symbol("PETR4?foo=bar").is_err());
+        assert!(sanitize_yahoo_symbol("").is_err());
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let yahoo_client = reqwest::Client::builder()
+        .user_agent(DESKTOP_USER_AGENT)
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .expect("Failed to create Yahoo HTTP client");
+
     tauri::Builder::default()
+        .manage(YahooHttpClient(yahoo_client))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
-        .invoke_handler(tauri::generate_handler![greet, fetch_b3_fundamentals_raw])
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            fetch_b3_fundamentals_raw,
+            fetch_yahoo_chart_raw
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
