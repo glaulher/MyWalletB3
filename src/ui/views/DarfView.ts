@@ -1,4 +1,9 @@
 import { DarfCalculator } from '../../core/services/DarfCalculator.ts';
+import {
+  calculateDarfOverdue,
+  DarfOverdueBreakdown,
+} from '../../core/services/DarfPenaltyCalculator.ts';
+import { SelicService } from '../../core/services/SelicService.ts';
 import { Darf } from '../../core/entities/Darf.ts';
 import { IOperationRepository } from '../../core/repositories/IOperationRepository.ts';
 import { IAssetRepository } from '../../core/repositories/IAssetRepository.ts';
@@ -6,6 +11,7 @@ import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepo
 import { PersistentOperationRepository } from '../../infrastructure/repositories/PersistentOperationRepository.ts';
 import { PersistentAssetRepository } from '../../infrastructure/repositories/PersistentAssetRepository.ts';
 import { PersistentDarfPaymentRepository } from '../../infrastructure/repositories/PersistentDarfPaymentRepository.ts';
+import { PersistentSelicStore } from '../../infrastructure/repositories/PersistentSelicStore.ts';
 import { AssetType } from '../../core/entities/Asset.ts';
 import { Badge } from '../components/Badge.ts';
 import { Banner } from '../components/Banner.ts';
@@ -15,11 +21,120 @@ import { Icons } from '../components/Icons.ts';
 const money = (value: number): string =>
   `R$ ${value.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+function buildTaxDueSubtext(
+  monthsWithTax: number,
+  totalPenalty: number,
+  paidTaxTotal: number,
+): string {
+  if (paidTaxTotal <= 0 && totalPenalty <= 0) {
+    return `${monthsWithTax} meses com imposto a pagar`;
+  }
+  const parts = [`${monthsWithTax} meses a pagar`];
+  if (totalPenalty > 0) {
+    parts.push(`incl. ${money(totalPenalty)} multa/juros`);
+  }
+  if (paidTaxTotal > 0) {
+    parts.push(`${money(paidTaxTotal)} já pago`);
+  }
+  return parts.join(' · ');
+}
+
+function buildTaxAmountCell(darf: Darf, isPaid: boolean, breakdown: DarfOverdueBreakdown): string {
+  if (darf.taxDue <= 0) {
+    return `<span class="text-muted font-mono">${money(darf.taxDue)}</span>`;
+  }
+
+  const displayedAmount = breakdown.isOverdue ? breakdown.totalUpdated : darf.taxDue;
+  const badgeHtml = Badge.generateHtml({
+    label: money(displayedAmount),
+    variant: isPaid ? 'success' : 'danger',
+    className: 'font-mono',
+  });
+
+  if (!breakdown.isOverdue) {
+    return badgeHtml;
+  }
+
+  const partialSelic =
+    breakdown.missingSelicMonths.length > 0
+      ? '<div class="text-muted" style="font-size: 11px;">Selic BCB parcial/offline</div>'
+      : '';
+
+  return `${badgeHtml}
+    <div class="text-danger" style="font-size: 11px; margin-top: 4px;" title="Principal ${money(breakdown.principal)} + Multa ${money(breakdown.fineAmount)} + Juros Selic ${money(breakdown.interestAmount)}">
+      ${breakdown.daysOverdue}d atraso · Principal ${money(breakdown.principal)} + Multa ${money(breakdown.fineAmount)} + Juros ${money(breakdown.interestAmount)}
+    </div>${partialSelic}`;
+}
+
+function isPastDueUnpaid(darf: Darf, paidMonths: Set<string>, today: Date): boolean {
+  if (darf.taxDue <= 0 || paidMonths.has(darf.monthYear) || !darf.dueDate) {
+    return false;
+  }
+  const todayDay = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  const dueDay = Date.UTC(
+    darf.dueDate.getFullYear(),
+    darf.dueDate.getMonth(),
+    darf.dueDate.getDate(),
+  );
+  return todayDay > dueDay;
+}
+
+function noPenaltyBreakdown(darf: Darf): DarfOverdueBreakdown {
+  return {
+    principal: darf.taxDue,
+    daysOverdue: 0,
+    isOverdue: false,
+    fineRate: 0,
+    fineAmount: 0,
+    interestRate: 0,
+    interestAmount: 0,
+    totalUpdated: darf.taxDue,
+    missingSelicMonths: [],
+  };
+}
+
+function summarizeDarfView(
+  darfs: Darf[],
+  breakdowns: DarfOverdueBreakdown[],
+  paidMonths: Set<string>,
+) {
+  let totalTaxDue = 0;
+  let totalPenalty = 0;
+  let paidTaxTotal = 0;
+  let monthsWithTax = 0;
+  let monthsWithWarnings = 0;
+
+  for (let i = 0; i < darfs.length; i++) {
+    const darf = darfs[i];
+    const isPaid = paidMonths.has(darf.monthYear);
+    if (darf.warnings.length > 0) monthsWithWarnings++;
+
+    if (isPaid) {
+      paidTaxTotal += darf.taxDue;
+    } else {
+      totalTaxDue += breakdowns[i].totalUpdated;
+      totalPenalty += breakdowns[i].fineAmount + breakdowns[i].interestAmount;
+      if (darf.taxDue > 0) monthsWithTax++;
+    }
+  }
+
+  const latestDarf = darfs[0] ?? null;
+  return {
+    totalTaxDue,
+    taxDueSubtext: buildTaxDueSubtext(monthsWithTax, totalPenalty, paidTaxTotal),
+    accumulatedLoss: latestDarf?.totalLossesCarriedOver ?? 0,
+    accumulatedDarf: latestDarf?.taxAccumulated ?? 0,
+    monthsWithWarnings,
+  };
+}
+
 export class DarfView {
   private container: HTMLElement;
   private operationRepo: IOperationRepository;
   private assetRepo: IAssetRepository;
   private paymentRepo: IDarfPaymentRepository;
+  private selicService: SelicService;
+  private todayProvider: () => Date;
   private darfCalculator = new DarfCalculator();
 
   constructor(
@@ -27,11 +142,15 @@ export class DarfView {
     operationRepo: IOperationRepository = new PersistentOperationRepository(),
     assetRepo: IAssetRepository = new PersistentAssetRepository(),
     paymentRepo: IDarfPaymentRepository = new PersistentDarfPaymentRepository(),
+    selicService: SelicService = new SelicService(new PersistentSelicStore()),
+    todayProvider: () => Date = () => new Date(),
   ) {
     this.container = container;
     this.operationRepo = operationRepo;
     this.assetRepo = assetRepo;
     this.paymentRepo = paymentRepo;
+    this.selicService = selicService;
+    this.todayProvider = todayProvider;
   }
 
   async render(): Promise<void> {
@@ -43,31 +162,40 @@ export class DarfView {
 
     const darfs = this.darfCalculator.calculate(operations, assetTypes);
     const paidMonths = await this.paymentRepo.getPaidMonths();
+    const penaltiesEnabled = (await this.paymentRepo.isOverduePenaltyEnabled?.()) ?? false;
+    const today = this.todayProvider();
 
-    const totalTaxDue = darfs.reduce(
-      (acc, d) => acc + (paidMonths.has(d.monthYear) ? 0 : d.taxDue),
-      0,
+    const overdueUnpaidDarfs = darfs.filter((d) => isPastDueUnpaid(d, paidMonths, today));
+    const selicRates =
+      penaltiesEnabled && overdueUnpaidDarfs.length > 0
+        ? await this.fetchSelicForOverdue(overdueUnpaidDarfs, today)
+        : new Map<string, number>();
+
+    const breakdowns = darfs.map((d) =>
+      penaltiesEnabled
+        ? calculateDarfOverdue(d, paidMonths.has(d.monthYear), today, selicRates)
+        : noPenaltyBreakdown(d),
     );
-    const paidTaxTotal = darfs.reduce(
-      (acc, d) => acc + (paidMonths.has(d.monthYear) ? d.taxDue : 0),
-      0,
-    );
-    const monthsWithTax = darfs.filter((d) => d.taxDue > 0 && !paidMonths.has(d.monthYear)).length;
-    const taxDueSubtext =
-      paidTaxTotal > 0
-        ? `${monthsWithTax} meses a pagar · ${money(paidTaxTotal)} já pago`
-        : `${monthsWithTax} meses com imposto a pagar`;
-    const latestDarf = darfs.length > 0 ? darfs[0] : null;
-    const accumulatedLoss = latestDarf ? latestDarf.totalLossesCarriedOver : 0;
-    const accumulatedDarf = darfs.length > 0 ? darfs[0].taxAccumulated : 0;
-    const monthsWithWarnings = darfs.filter((d) => d.warnings.length > 0).length;
+
+    const { totalTaxDue, taxDueSubtext, accumulatedLoss, accumulatedDarf, monthsWithWarnings } =
+      summarizeDarfView(darfs, breakdowns, paidMonths);
+
+    const overdueNoticeBanner =
+      overdueUnpaidDarfs.length > 0 && !penaltiesEnabled
+        ? `<div style="margin-top: 16px;">
+            ${Banner.generateHtml({
+              type: 'info',
+              message: `Há ${overdueUnpaidDarfs.length} ${overdueUnpaidDarfs.length === 1 ? 'competência vencida em aberto' : 'competências vencidas em aberto'}. Marque o que já pagou (ou clique em "Marcar vencidos como pagos") e ative "Calcular multa e Selic de atraso" quando quiser atualizar valores em mora.`,
+            })}
+          </div>`
+        : '';
 
     this.container.innerHTML = `
       <div class="view-content">
         <div class="view-header">
           <div>
             <h2 class="view-title">${Icons.calculator(22)} Calculadora e Apuração de DARF</h2>
-            <p class="view-subtitle">Ações e Units Swing 15% (isenção até R$ 20 mil nas vendas), Day Trade 20%, Opções 15%, BDRs 15%, ETFs 15%, FIIs 20% e FI-Infra isento para pessoa física. Prejuízos compensam apenas dentro do mesmo grupo: swing (ações, units, BDRs, ETFs e opções), day trade e FII. DARF abaixo de R$ 10,00 acumula para o mês seguinte.</p>
+            <p class="view-subtitle">Ações e Units Swing 15% (isenção até R$ 20 mil nas vendas), Day Trade 20%, Opções 15%, BDRs 15%, ETFs 15%, FIIs 20% e FI-Infra isento para pessoa física. Prejuízos compensam apenas dentro do mesmo grupo: swing (ações, units, BDRs, ETFs e opções), day trade e FII. DARF abaixo de R$ 10,00 acumula para o mês seguinte; em atraso pode incluir multa (0,33%/dia, teto 20%) e juros Selic (BCB).</p>
           </div>
         </div>
 
@@ -110,14 +238,29 @@ export class DarfView {
             : ''
         }
 
+        ${overdueNoticeBanner}
+
         <!-- Tabela Mensal -->
         <div class="card table-card" style="margin-top: 24px;">
           <div class="card-header-flex">
             <div>
               <h3 class="card-title">Apuração Mensal por Competência</h3>
-              <p class="card-subtitle">Cálculo individualizado aplicando compensação de prejuízos e alíquotas oficiais.</p>
+              <p class="card-subtitle">Cálculo individualizado aplicando compensação de prejuízos, alíquotas oficiais e controle de pagamento.</p>
             </div>
-            <span class="badge badge-info">${darfs.length} meses apurados</span>
+            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+              <label class="fund-toggle" title="Quando ativado, calcula multa (0,33%/dia até 20%) e juros Selic (BCB) sobre DARFs vencidos e não pagos">
+                <input type="checkbox" id="chk-darf-penalties" ${penaltiesEnabled ? 'checked' : ''} />
+                <span>Calcular multa e Selic de atraso</span>
+              </label>
+              ${
+                overdueUnpaidDarfs.length > 0
+                  ? `<button type="button" id="btn-darf-mark-overdue-paid" class="btn btn-small btn-secondary" title="Marca como pagos todos os DARFs já vencidos até hoje">
+                      Marcar vencidos como pagos (${overdueUnpaidDarfs.length})
+                    </button>`
+                  : ''
+              }
+              <span class="badge badge-info">${darfs.length} meses apurados</span>
+            </div>
           </div>
 
           ${
@@ -146,7 +289,11 @@ export class DarfView {
                   </tr>
                 </thead>
                 <tbody>
-                  ${darfs.map((d) => this.renderRow(d, paidMonths.has(d.monthYear))).join('')}
+                  ${darfs
+                    .map((d, idx) =>
+                      this.renderRow(d, paidMonths.has(d.monthYear), breakdowns[idx]),
+                    )
+                    .join('')}
                 </tbody>
               </table>
             </div>
@@ -157,23 +304,27 @@ export class DarfView {
     `;
 
     this.bindPaymentButtons();
+    this.bindOverdueControls(overdueUnpaidDarfs);
   }
 
-  private renderRow(darf: Darf, isPaid: boolean): string {
+  private async fetchSelicForOverdue(
+    overdueDarfs: Darf[],
+    today: Date,
+  ): Promise<Map<string, number>> {
+    const earliest = overdueDarfs
+      .map((d) => d.dueDate!)
+      .reduce((min, d) => (d < min ? d : min), overdueDarfs[0].dueDate!);
+    const start = new Date(earliest.getFullYear(), earliest.getMonth(), 1);
+    const result = await this.selicService.getMonthlyRates(start, today);
+    return result.rates;
+  }
+
+  private renderRow(darf: Darf, isPaid: boolean, breakdown: DarfOverdueBreakdown): string {
     const isExemptBadge = darf.isStockExempt
       ? Badge.generateHtml({ label: 'Isento (< 20k)', variant: 'info' })
       : Badge.generateHtml({ label: 'Tributável (> 20k)', variant: 'warning' });
 
-    // Non-zero DARF is the number the user has to pay: red while pending,
-    // green once marked as paid.
-    const taxAmount =
-      darf.taxDue > 0
-        ? Badge.generateHtml({
-            label: money(darf.taxDue),
-            variant: isPaid ? 'success' : 'danger',
-            className: 'font-mono',
-          })
-        : `<span class="text-muted font-mono">${money(darf.taxDue)}</span>`;
+    const taxAmount = buildTaxAmountCell(darf, isPaid, breakdown);
 
     const paymentCell = `<button type="button" class="btn btn-small ${isPaid ? 'btn-selected' : 'btn-danger'} btn-darf-pay"
       data-month="${darf.monthYear}" data-paid="${isPaid}"
@@ -239,5 +390,29 @@ export class DarfView {
         await this.render();
       });
     });
+  }
+
+  private bindOverdueControls(overdueUnpaidDarfs: Darf[]): void {
+    const penaltyCheckbox = this.container.querySelector('#chk-darf-penalties') as HTMLInputElement;
+    if (penaltyCheckbox) {
+      penaltyCheckbox.addEventListener('change', async () => {
+        penaltyCheckbox.disabled = true;
+        await this.paymentRepo.setOverduePenaltyEnabled?.(penaltyCheckbox.checked);
+        await this.render();
+      });
+    }
+
+    const markOverdueBtn = this.container.querySelector(
+      '#btn-darf-mark-overdue-paid',
+    ) as HTMLButtonElement;
+    if (markOverdueBtn) {
+      markOverdueBtn.addEventListener('click', async () => {
+        markOverdueBtn.disabled = true;
+        for (const darf of overdueUnpaidDarfs) {
+          await this.paymentRepo.setPaid(darf.monthYear, true);
+        }
+        await this.render();
+      });
+    }
   }
 }

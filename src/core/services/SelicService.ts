@@ -3,6 +3,8 @@ export interface ISelicRateStore {
   saveCache(payload: string): Promise<void>;
 }
 
+export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
 export interface SelicRatesResult {
   rates: Map<string, number>;
   source: 'bcb' | 'cache' | 'none';
@@ -15,16 +17,22 @@ interface CachedSelicPayload {
 
 const BCB_SGS_SELIC_PATH = '/dados/serie/bcdata.sgs.4390/dados';
 
+function dateParts(date: Date): { day: string; month: string; year: number } {
+  return {
+    day: String(date.getDate()).padStart(2, '0'),
+    month: String(date.getMonth() + 1).padStart(2, '0'),
+    year: date.getFullYear(),
+  };
+}
+
 function formatBrDate(date: Date): string {
-  const day = String(date.getDate()).padStart(2, '0');
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  return `${day}/${month}/${date.getFullYear()}`;
+  const { day, month, year } = dateParts(date);
+  return `${day}/${month}/${year}`;
 }
 
 function formatIsoDate(date: Date): string {
-  const day = String(date.getDate()).padStart(2, '0');
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  return `${date.getFullYear()}-${month}-${day}`;
+  const { day, month, year } = dateParts(date);
+  return `${year}-${month}-${day}`;
 }
 
 function parseBcbDateToMonthKey(rawDate: string): string | null {
@@ -47,9 +55,7 @@ function deserializeCache(raw: string | null): CachedSelicPayload | null {
 export class SelicService {
   constructor(
     private store?: ISelicRateStore,
-    private fetchFn: typeof fetch = typeof window !== 'undefined'
-      ? window.fetch.bind(window)
-      : fetch,
+    private fetchFn: FetchLike = typeof window !== 'undefined' ? window.fetch.bind(window) : fetch,
   ) {}
 
   /**

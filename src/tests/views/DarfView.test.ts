@@ -4,12 +4,28 @@ import { Operation } from '../../core/entities/Operation.ts';
 import { InMemoryAssetRepository } from '../../infrastructure/repositories/InMemoryAssetRepository.ts';
 import { InMemoryDarfPaymentRepository } from '../../infrastructure/repositories/InMemoryDarfPaymentRepository.ts';
 import { InMemoryOperationRepository } from '../../infrastructure/repositories/InMemoryOperationRepository.ts';
+import { SelicService } from '../../core/services/SelicService.ts';
 import { DarfView } from '../../ui/views/DarfView.ts';
 
 function createMockContainer() {
   type Listener = () => Promise<void> | void;
   let html = '';
   let clickListeners: Map<string, Listener[]> = new Map();
+  let penaltyChangeListeners: Listener[] = [];
+  let markOverdueListeners: Listener[] = [];
+  let penaltyCheckbox = {
+    checked: false,
+    disabled: false,
+    addEventListener: (ev: string, fn: Listener) => {
+      if (ev === 'change') penaltyChangeListeners.push(fn);
+    },
+  };
+  let markOverdueBtn = {
+    disabled: false,
+    addEventListener: (ev: string, fn: Listener) => {
+      if (ev === 'click') markOverdueListeners.push(fn);
+    },
+  };
 
   const parseButtons = () => {
     const matches = Array.from(
@@ -40,7 +56,31 @@ function createMockContainer() {
     set innerHTML(value: string) {
       html = value;
       clickListeners = new Map();
+      penaltyChangeListeners = [];
+      markOverdueListeners = [];
+      penaltyCheckbox = {
+        checked: /id="chk-darf-penalties"[^>]*checked/.test(value),
+        disabled: false,
+        addEventListener: (ev: string, fn: Listener) => {
+          if (ev === 'change') penaltyChangeListeners.push(fn);
+        },
+      };
+      markOverdueBtn = {
+        disabled: false,
+        addEventListener: (ev: string, fn: Listener) => {
+          if (ev === 'click') markOverdueListeners.push(fn);
+        },
+      };
       buttonsCache = parseButtons();
+    },
+    querySelector: (selector: string) => {
+      if (selector === '#chk-darf-penalties') {
+        return html.includes('id="chk-darf-penalties"') ? penaltyCheckbox : null;
+      }
+      if (selector === '#btn-darf-mark-overdue-paid') {
+        return html.includes('id="btn-darf-mark-overdue-paid"') ? markOverdueBtn : null;
+      }
+      return null;
     },
     querySelectorAll: (selector: string) => {
       if (selector === '.btn-darf-pay') return buttonsCache;
@@ -54,6 +94,17 @@ function createMockContainer() {
     clickMonth: async (monthYear: string) => {
       const listeners = clickListeners.get(monthYear) ?? [];
       for (const fn of listeners) {
+        await fn();
+      }
+    },
+    togglePenaltyCalculation: async (checked: boolean) => {
+      penaltyCheckbox.checked = checked;
+      for (const fn of penaltyChangeListeners) {
+        await fn();
+      }
+    },
+    clickMarkOverduePaid: async () => {
+      for (const fn of markOverdueListeners) {
         await fn();
       }
     },
@@ -78,7 +129,14 @@ describe('DarfView payment buttons', () => {
     await opRepo.add(new Operation('op4', new Date(2026, 1, 10), 'HGLG11', 'sell', 10, 170, 0));
 
     const mock = createMockContainer();
-    const view = new DarfView(mock.container, opRepo, assetRepo, paymentRepo);
+    const view = new DarfView(
+      mock.container,
+      opRepo,
+      assetRepo,
+      paymentRepo,
+      new SelicService(undefined, async () => new Response('[]', { status: 200 })),
+      () => new Date(2026, 2, 20), // Before 31/03/2026 dueDate
+    );
     await view.render();
 
     // Initially 02/2026 has R$ 40,00 due (20% of 200 FII profit)
@@ -130,5 +188,68 @@ describe('DarfView payment buttons', () => {
     expect(mock.container.innerHTML).toMatch(
       /Total de Imposto Devido[\s\S]*?<div class="kpi-value">R\$\s*40,00<\/div>/,
     );
+  });
+
+  it('should default overdue penalty calculation to OFF on first load, allow enabling via toggle, and support bulk-marking overdue months paid', async () => {
+    const opRepo = new InMemoryOperationRepository();
+    const assetRepo = new InMemoryAssetRepository();
+    const paymentRepo = new InMemoryDarfPaymentRepository();
+
+    await assetRepo.save(new Asset('HGLG11', 'fii', 'Logística'));
+    await opRepo.add(new Operation('op1', new Date(2026, 1, 5), 'HGLG11', 'buy', 10, 150, 0));
+    await opRepo.add(new Operation('op2', new Date(2026, 1, 10), 'HGLG11', 'sell', 10, 170, 0));
+
+    const mockSelicFetch = (async () =>
+      new Response(
+        JSON.stringify([
+          { data: '01/04/2026', valor: '1.09' },
+          { data: '01/05/2026', valor: '1.07' },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as unknown as typeof fetch;
+
+    const mock = createMockContainer();
+    const view = new DarfView(
+      mock.container,
+      opRepo,
+      assetRepo,
+      paymentRepo,
+      new SelicService(undefined, mockSelicFetch),
+      () => new Date(2026, 5, 15), // 15/06/2026 (76 days after 31/03/2026)
+    );
+    await view.render();
+
+    // First load: penalty toggle defaults to OFF so no interest/fine is applied yet
+    expect(mock.container.innerHTML).toMatch(
+      /Total de Imposto Devido[\s\S]*?<div class="kpi-value">R\$\s*40,00<\/div>/,
+    );
+    expect(mock.container.innerHTML).not.toContain('76d atraso');
+    expect(mock.container.innerHTML).toContain('id="chk-darf-penalties"');
+    expect(mock.container.innerHTML).toContain('id="btn-darf-mark-overdue-paid"');
+
+    // Enable overdue fine + Selic calculation -> computes R$ 49,26
+    await mock.togglePenaltyCalculation(true);
+    expect(mock.container.innerHTML).toMatch(
+      /Total de Imposto Devido[\s\S]*?<div class="kpi-value">R\$\s*49,26<\/div>/,
+    );
+    expect(mock.container.innerHTML).toContain('76d atraso');
+    expect(mock.container.innerHTML).toContain('Multa R$ 8,00');
+    expect(mock.container.innerHTML).toContain('Juros R$ 1,26');
+
+    // Mark as paid -> KPI drops to R$ 0,00 and overdue detail clears
+    await mock.clickMonth('02/2026');
+    expect(mock.container.innerHTML).toMatch(
+      /Total de Imposto Devido[\s\S]*?<div class="kpi-value">R\$\s*0,00<\/div>/,
+    );
+    expect(mock.container.innerHTML).not.toContain('76d atraso');
+
+    // Unmark and test bulk "Marcar vencidos como pagos"
+    await mock.clickMonth('02/2026');
+    expect(mock.container.innerHTML).toContain('id="btn-darf-mark-overdue-paid"');
+    await mock.clickMarkOverduePaid();
+    expect(mock.container.innerHTML).toMatch(
+      /Total de Imposto Devido[\s\S]*?<div class="kpi-value">R\$\s*0,00<\/div>/,
+    );
+    expect(Array.from(await paymentRepo.getPaidMonths())).toEqual(['02/2026']);
   });
 });

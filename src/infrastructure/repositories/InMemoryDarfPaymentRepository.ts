@@ -2,6 +2,7 @@ import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepo
 
 export class InMemoryDarfPaymentRepository implements IDarfPaymentRepository {
   private paidMonths = new Set<string>();
+  private overduePenaltyEnabled = false;
 
   async getPaidMonths(): Promise<Set<string>> {
     return new Set(this.paidMonths);
@@ -13,5 +14,13 @@ export class InMemoryDarfPaymentRepository implements IDarfPaymentRepository {
     } else {
       this.paidMonths.delete(monthYear);
     }
+  }
+
+  async isOverduePenaltyEnabled(): Promise<boolean> {
+    return this.overduePenaltyEnabled;
+  }
+
+  async setOverduePenaltyEnabled(enabled: boolean): Promise<void> {
+    this.overduePenaltyEnabled = enabled;
   }
 }

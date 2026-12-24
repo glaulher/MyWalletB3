@@ -2,6 +2,7 @@ import { IDarfPaymentRepository } from '../../core/repositories/IDarfPaymentRepo
 import { AppDatabase, IDatabaseAdapter } from '../database/DatabaseAdapter.ts';
 
 const LEGACY_STORAGE_KEY = 'mywalletb3.darf.payments';
+const PENALTY_ENABLED_KEY = 'darf_apply_overdue_penalties';
 
 export class PersistentDarfPaymentRepository implements IDarfPaymentRepository {
   private db: IDatabaseAdapter;
@@ -51,5 +52,16 @@ export class PersistentDarfPaymentRepository implements IDarfPaymentRepository {
   async setPaid(monthYear: string, paid: boolean): Promise<void> {
     await this.ensureInit();
     await this.db.setDarfPaid(monthYear, paid);
+  }
+
+  async isOverduePenaltyEnabled(): Promise<boolean> {
+    await this.ensureInit();
+    const raw = await this.db.getValuationSetting(PENALTY_ENABLED_KEY);
+    return raw === 'true';
+  }
+
+  async setOverduePenaltyEnabled(enabled: boolean): Promise<void> {
+    await this.ensureInit();
+    await this.db.saveValuationSetting(PENALTY_ENABLED_KEY, enabled ? 'true' : 'false');
   }
 }

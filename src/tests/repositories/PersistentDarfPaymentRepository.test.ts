@@ -4,6 +4,7 @@ import { PersistentDarfPaymentRepository } from '../../infrastructure/repositori
 
 function createMockDbAdapter(): IDatabaseAdapter {
   const paidMonths = new Set<string>();
+  const settings = new Map<string, string>();
   return {
     init: async () => {},
     saveAssets: async () => {},
@@ -24,8 +25,10 @@ function createMockDbAdapter(): IDatabaseAdapter {
     removeBatch: async () => {},
     saveStockFundamentals: async () => {},
     getStockFundamentals: async () => [],
-    saveValuationSetting: async () => {},
-    getValuationSetting: async () => null,
+    saveValuationSetting: async (key, payload) => {
+      settings.set(key, payload);
+    },
+    getValuationSetting: async (key) => settings.get(key) ?? null,
     getDarfPaidMonths: async () => Array.from(paidMonths).sort(),
     setDarfPaid: async (monthYear: string, paid: boolean) => {
       if (paid) paidMonths.add(monthYear);
@@ -33,6 +36,7 @@ function createMockDbAdapter(): IDatabaseAdapter {
     },
     clear: async () => {
       paidMonths.clear();
+      settings.clear();
     },
   };
 }
@@ -90,5 +94,19 @@ describe('PersistentDarfPaymentRepository', () => {
 
     const freshRepo = new PersistentDarfPaymentRepository(db);
     expect(Array.from(await freshRepo.getPaidMonths()).sort()).toEqual(['03/2026', '04/2026']);
+  });
+
+  it('should persist overdue penalty toggle defaulting to false', async () => {
+    const db = createMockDbAdapter();
+    const repo = new PersistentDarfPaymentRepository(db);
+
+    expect(await repo.isOverduePenaltyEnabled()).toBe(false);
+
+    await repo.setOverduePenaltyEnabled(true);
+    const freshRepo = new PersistentDarfPaymentRepository(db);
+    expect(await freshRepo.isOverduePenaltyEnabled()).toBe(true);
+
+    await freshRepo.setOverduePenaltyEnabled(false);
+    expect(await repo.isOverduePenaltyEnabled()).toBe(false);
   });
 });
